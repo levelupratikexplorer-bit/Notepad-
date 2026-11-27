@@ -114,7 +114,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
             )}
           </div>
           <h1 className="font-editorial text-3xl font-semibold tracking-tight text-[#F2F7F4]">
-            INKVAULT
+            PRATIK&apos;S PEN
           </h1>
           <p className="text-sm text-[#95A89E] mt-1.5">
             {showRestore

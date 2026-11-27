@@ -13,7 +13,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc }) => {
     <div className="hidden print-only p-10 max-w-3xl mx-auto text-gray-900 bg-white">
       <div className="border-b border-gray-300 pb-4 mb-6">
         <div className="text-xs uppercase tracking-widest text-gray-500 mb-2">
-          INKVAULT Manuscript · {doc.collection}
+          PRATIK&apos;S PEN Manuscript · {doc.collection}
         </div>
         <h1 className="font-editorial text-4xl font-bold text-gray-900">
           {doc.title || 'Untitled Manuscript'}

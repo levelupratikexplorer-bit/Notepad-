@@ -277,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="text-left cursor-pointer group"
         >
           <div className="font-editorial text-xl font-semibold tracking-wide text-[#F2F7F4] group-hover:text-[#74C69D] transition-colors">
-            INKVAULT
+            PRATIK&apos;S PEN
           </div>
           <div className="text-[11px] text-[#64786E]">Your Words. Your Vault.</div>
         </button>

@@ -509,7 +509,7 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-[#95A89E] leading-relaxed">
-              Select a previously exported INKVAULT `.zip` archive and enter its passphrase to restore your library.
+              Select a previously exported PRATIK&apos;S PEN `.zip` archive and enter its passphrase to restore your library.
             </p>
             <input
               type="file"

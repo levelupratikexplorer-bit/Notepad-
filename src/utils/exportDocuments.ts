@@ -28,7 +28,7 @@ function triggerDownload(blob: Blob, filename: string) {
 
 function safeFileName(title: string): string {
   const cleaned = title.trim().replace(/[\\/:*?"<>|]+/g, '_');
-  return cleaned || 'inkvault_manuscript';
+  return cleaned || 'pratiks_pen_manuscript';
 }
 
 export function exportDocumentAsMarkdown(doc: VaultDocument) {
@@ -126,7 +126,7 @@ export async function exportEncryptedZipBackup(data: VaultData, backupPassphrase
   const zip = new JSZip();
 
   const manifest = {
-    app: 'INKVAULT',
+    app: "PRATIK'S PEN",
     formatVersion: 1,
     algorithm: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
@@ -140,11 +140,11 @@ export async function exportEncryptedZipBackup(data: VaultData, backupPassphrase
 
   const archive = await zip.generateAsync({ type: 'blob' });
   const dateTag = new Date().toISOString().slice(0, 10);
-  triggerDownload(archive, `inkvault-backup-${dateTag}.zip`);
+  triggerDownload(archive, `pratiks-pen-backup-${dateTag}.zip`);
 }
 
 /**
- * Restores an encrypted INKVAULT .zip backup archive using the backup passphrase.
+ * Restores an encrypted PRATIK'S PEN .zip backup archive using the backup passphrase.
  */
 export async function importEncryptedZipBackup(
   file: File,
@@ -153,7 +153,7 @@ export async function importEncryptedZipBackup(
   const zip = await JSZip.loadAsync(file);
   const encFile = zip.file('vault.enc.json');
   if (!encFile) {
-    throw new Error('Invalid INKVAULT backup archive: missing encrypted payload.');
+    throw new Error("Invalid PRATIK'S PEN backup archive: missing encrypted payload.");
   }
   const raw = await encFile.async('string');
   const parsed = JSON.parse(raw) as {
