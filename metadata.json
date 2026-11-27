@@ -1,0 +1,8 @@
+{
+  "name": "INKVAULT",
+  "description": "Personal Writing Vault, Story Studio, and Encrypted Literary Notebook with Bengali & English Support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
