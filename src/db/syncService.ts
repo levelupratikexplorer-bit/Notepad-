@@ -1,6 +1,7 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type {
   CollectionType,
+  DeletedCloudIds,
   EditorPreferences,
   Folder,
   StoryProject,
@@ -53,9 +54,19 @@ export async function pullVaultData(uid: string): Promise<{
   vault: VaultData;
   theme: 'dark' | 'light';
   lastSyncAt: string;
+  deletedIds: DeletedCloudIds;
 }> {
   try {
-    const [folderRows, storyRows, docRows, settingsRows, userRows] = await Promise.all([
+    const [
+      folderRows,
+      storyRows,
+      docRows,
+      deletedFolderRows,
+      deletedStoryRows,
+      deletedDocRows,
+      settingsRows,
+      userRows,
+    ] = await Promise.all([
       db
         .select()
         .from(folders)
@@ -69,6 +80,18 @@ export async function pullVaultData(uid: string): Promise<{
         .from(documents)
         .where(and(eq(documents.userUid, uid), isNull(documents.deletedAt)))
         .orderBy(desc(documents.updatedAt)),
+      db
+        .select({ clientId: folders.clientId })
+        .from(folders)
+        .where(and(eq(folders.userUid, uid), isNotNull(folders.deletedAt))),
+      db
+        .select({ clientId: stories.clientId })
+        .from(stories)
+        .where(and(eq(stories.userUid, uid), isNotNull(stories.deletedAt))),
+      db
+        .select({ clientId: documents.clientId })
+        .from(documents)
+        .where(and(eq(documents.userUid, uid), isNotNull(documents.deletedAt))),
       db.select().from(userSettings).where(eq(userSettings.userUid, uid)).limit(1),
       db.select().from(users).where(eq(users.uid, uid)).limit(1),
     ]);
@@ -136,7 +159,13 @@ export async function pullVaultData(uid: string): Promise<{
     const lastSyncAt =
       userRows[0]?.lastSyncAt?.toISOString() || new Date().toISOString();
 
-    return { vault, theme, lastSyncAt };
+    const deletedIds: DeletedCloudIds = {
+      folders: deletedFolderRows.map((r) => r.clientId),
+      stories: deletedStoryRows.map((r) => r.clientId),
+      documents: deletedDocRows.map((r) => r.clientId),
+    };
+
+    return { vault, theme, lastSyncAt, deletedIds };
   } catch (error) {
     console.error('Database query failed in pullVaultData:', error);
     throw new Error('Failed to load cloud vault.', { cause: error });
@@ -150,6 +179,7 @@ export async function syncVaultChanges(
   vault: VaultData;
   theme: 'dark' | 'light';
   lastSyncAt: string;
+  deletedIds: DeletedCloudIds;
   conflicts: ConflictRecord[];
 }> {
   const conflicts: ConflictRecord[] = [];
@@ -480,8 +510,10 @@ export async function migrateLocalVault(
     // Merge stats cleanly without losing existing cloud streak or word counts
     const mergedDailyWords: Record<string, number> = {
       ...localVault.stats.dailyWords,
-      ...existing.vault.stats.dailyWords,
     };
+    for (const [day, count] of Object.entries(existing.vault.stats.dailyWords)) {
+      mergedDailyWords[day] = Math.max(mergedDailyWords[day] || 0, count);
+    }
     const mergedStats: WritingStats = {
       streakDays: Math.max(existing.vault.stats.streakDays, localVault.stats.streakDays),
       lastWriteDate:

@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import type {
   CloudUserProfile,
   ConflictRecord,
+  DeletedCloudIds,
   DeviceSession,
   EditorPreferences,
   Folder,
@@ -164,6 +165,16 @@ export class SessionRevokedError extends Error {
   }
 }
 
+export class BackendUnavailableError extends Error {
+  constructor(message?: string) {
+    super(
+      message ||
+        'Cloud sync server (/api) is not reachable on this host. Notes are saved locally on this device only. Open the live full-stack app URL (or export an encrypted .zip backup) to sync across devices.'
+    );
+    this.name = 'BackendUnavailableError';
+  }
+}
+
 async function fetchWithAuth(
   user: User,
   url: string,
@@ -178,7 +189,21 @@ async function fetchWithAuth(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, { ...init, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch {
+    throw new BackendUnavailableError(
+      'Unable to reach the cloud sync server. Check your internet connection or server URL.'
+    );
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+
+  if (res.status === 404) {
+    throw new BackendUnavailableError();
+  }
+
   if (res.status === 401) {
     const body = await res.json().catch(() => ({}));
     if (body?.code === 'SESSION_REVOKED') {
@@ -186,10 +211,16 @@ async function fetchWithAuth(
     }
     throw new Error(body?.error || 'Authentication expired. Please sign in again.');
   }
+
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body?.error || `Request failed (${res.status})`);
+    throw new Error(body?.error || `Cloud sync request failed (${res.status}).`);
   }
+
+  if (!contentType.includes('application/json')) {
+    throw new BackendUnavailableError();
+  }
+
   return res;
 }
 
@@ -238,6 +269,7 @@ export async function pullCloudVault(user: User): Promise<{
   vault: VaultData;
   theme: ThemeMode;
   lastSyncAt: string;
+  deletedIds?: DeletedCloudIds;
 }> {
   const res = await fetchWithAuth(user, '/api/vault');
   return res.json();
@@ -255,16 +287,21 @@ export async function pushCloudSync(
     preferences?: EditorPreferences;
     stats?: WritingStats;
     theme?: ThemeMode;
-  }
+  },
+  options?: { keepalive?: boolean }
 ): Promise<{
   vault: VaultData;
   theme: ThemeMode;
   lastSyncAt: string;
+  deletedIds?: DeletedCloudIds;
   conflicts: ConflictRecord[];
 }> {
+  const bodyStr = JSON.stringify(payload);
+  const useKeepalive = Boolean(options?.keepalive && bodyStr.length < 60000);
   const res = await fetchWithAuth(user, '/api/vault/sync', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: bodyStr,
+    keepalive: useKeepalive,
   });
   return res.json();
 }

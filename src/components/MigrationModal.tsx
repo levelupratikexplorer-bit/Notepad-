@@ -12,6 +12,7 @@ interface MigrationModalProps {
     migratedDocuments: number;
     skippedDuplicates: number;
   }>;
+  onComplete?: () => void;
   onSkip: () => void;
 }
 
@@ -20,6 +21,7 @@ export const MigrationModal: React.FC<MigrationModalProps> = ({
   localVault,
   userEmail,
   onMigrate,
+  onComplete,
   onSkip,
 }) => {
   const [isMigrating, setIsMigrating] = useState(false);
@@ -98,7 +100,7 @@ export const MigrationModal: React.FC<MigrationModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={onSkip}
+                onClick={onComplete || onSkip}
                 className="w-full py-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer"
               >
                 Continue to Vault

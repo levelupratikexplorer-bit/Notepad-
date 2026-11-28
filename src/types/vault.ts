@@ -41,6 +41,12 @@ export interface ConflictRecord {
   title: string;
 }
 
+export interface DeletedCloudIds {
+  documents: string[];
+  stories: string[];
+  folders: string[];
+}
+
 export interface Folder {
   id: string;
   name: string;

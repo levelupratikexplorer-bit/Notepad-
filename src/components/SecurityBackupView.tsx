@@ -37,6 +37,7 @@ interface SecurityBackupViewProps {
   cloudUser: CloudUserProfile | null;
   sessions: DeviceSession[];
   syncStatus: SyncStatus;
+  syncError?: string | null;
   isSigningInGoogle: boolean;
   hasLocalMigrationCandidate: boolean;
   onGoogleSignIn: () => Promise<void>;
@@ -83,6 +84,7 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   cloudUser,
   sessions,
   syncStatus,
+  syncError,
   isSigningInGoogle,
   hasLocalMigrationCandidate,
   onGoogleSignIn,
@@ -362,13 +364,22 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                         Connected Google Account ·{' '}
-                        {cloudUser.lastSyncAt
+                        {syncError
+                          ? 'Cloud sync blocked — see error below'
+                          : cloudUser.lastSyncAt
                           ? `Last synced ${formatRelativeDate(cloudUser.lastSyncAt)}`
-                          : 'Ready to sync'}
+                          : 'Waiting for first cloud sync'}
                       </div>
                     </div>
                   </div>
                 </div>
+
+                {syncError && (
+                  <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-2.5 text-xs text-red-600 dark:text-red-300 leading-relaxed">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{syncError}</span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button

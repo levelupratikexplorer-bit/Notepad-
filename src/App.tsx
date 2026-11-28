@@ -39,6 +39,7 @@ import type {
   CloudUserProfile,
   CollectionType,
   ConflictRecord,
+  DeletedCloudIds,
   DeviceSession,
   EditorPreferences,
   Folder,
@@ -52,6 +53,7 @@ import type {
 } from './types/vault';
 import {
   applyThemeToDom,
+  BackendUnavailableError,
   clearOfflineQueue,
   fetchAccountProfile,
   getSavedTheme,
@@ -95,6 +97,102 @@ function hasUserLocalContent(data: VaultData | null): boolean {
   return data.folders.some((f) => !DEFAULT_FOLDER_IDS.has(f.id));
 }
 
+function mergeCloudWithLocalUnsynced(
+  cloudVault: VaultData,
+  localVault: VaultData,
+  deletedIds: DeletedCloudIds | undefined,
+  queue: OfflineSyncQueue
+): {
+  merged: VaultData;
+  extraFolders: Folder[];
+  extraStories: StoryProject[];
+  extraDocs: VaultDocument[];
+} {
+  const remoteDeletedDocs = new Set(deletedIds?.documents || []);
+  const remoteDeletedStories = new Set(deletedIds?.stories || []);
+  const remoteDeletedFolders = new Set(deletedIds?.folders || []);
+
+  const localDeletedDocs = new Set(queue.deletedDocumentIds);
+  const localDeletedStories = new Set(queue.deletedStoryIds);
+  const localDeletedFolders = new Set(queue.deletedFolderIds);
+
+  const cloudDocIds = new Set(cloudVault.documents.map((d) => d.id));
+  const cloudStoryIds = new Set(cloudVault.stories.map((s) => s.id));
+  const cloudFolderIds = new Set(cloudVault.folders.map((f) => f.id));
+
+  const extraDocs = localVault.documents.filter(
+    (d) =>
+      !cloudDocIds.has(d.id) &&
+      !remoteDeletedDocs.has(d.id) &&
+      !localDeletedDocs.has(d.id)
+  );
+  const extraStories = localVault.stories.filter(
+    (s) =>
+      !cloudStoryIds.has(s.id) &&
+      !remoteDeletedStories.has(s.id) &&
+      !localDeletedStories.has(s.id)
+  );
+  const extraFolders = localVault.folders.filter(
+    (f) =>
+      !cloudFolderIds.has(f.id) &&
+      !remoteDeletedFolders.has(f.id) &&
+      !localDeletedFolders.has(f.id) &&
+      (!DEFAULT_FOLDER_IDS.has(f.id) || cloudVault.folders.length === 0)
+  );
+
+  // Also keep whichever version of a locally dirty document is newer
+  const localDocById = new Map(localVault.documents.map((d) => [d.id, d]));
+  const mergedDocs = [
+    ...extraDocs,
+    ...cloudVault.documents
+      .filter((d) => !localDeletedDocs.has(d.id))
+      .map((cd) => {
+        if (queue.dirtyDocBaseTimes[cd.id]) {
+          const ld = localDocById.get(cd.id);
+          if (ld && new Date(ld.updatedAt).getTime() >= new Date(cd.updatedAt).getTime()) {
+            return ld;
+          }
+        }
+        return cd;
+      }),
+  ];
+
+  const mergedStories = [
+    ...extraStories,
+    ...cloudVault.stories.filter((s) => !localDeletedStories.has(s.id)),
+  ];
+
+  const mergedFolders = [
+    ...cloudVault.folders.filter((f) => !localDeletedFolders.has(f.id)),
+    ...extraFolders,
+  ];
+
+  const mergedDailyWords: Record<string, number> = { ...localVault.stats.dailyWords };
+  for (const [day, count] of Object.entries(cloudVault.stats.dailyWords)) {
+    mergedDailyWords[day] = Math.max(mergedDailyWords[day] || 0, count);
+  }
+
+  return {
+    merged: {
+      ...cloudVault,
+      folders: mergedFolders,
+      stories: mergedStories,
+      documents: mergedDocs,
+      stats: {
+        streakDays: Math.max(cloudVault.stats.streakDays, localVault.stats.streakDays),
+        lastWriteDate:
+          cloudVault.stats.lastWriteDate >= localVault.stats.lastWriteDate
+            ? cloudVault.stats.lastWriteDate
+            : localVault.stats.lastWriteDate,
+        dailyWords: mergedDailyWords,
+      },
+    },
+    extraFolders,
+    extraStories,
+    extraDocs,
+  };
+}
+
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
   const [securityMeta, setSecurityMeta] = useState<VaultSecurityMeta | null>(() =>
@@ -122,6 +220,7 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'local'
   );
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
   const [migrationVault, setMigrationVault] = useState<VaultData | null>(null);
   const [isMigrationOpen, setIsMigrationOpen] = useState(false);
@@ -152,6 +251,17 @@ export default function App() {
   const syncTimerRef = useRef<number | null>(null);
   const isSyncingRef = useRef(false);
   const hydratedUidRef = useRef<string | null>(null);
+
+  const commitVaultData = useCallback(
+    (updater: VaultData | ((prev: VaultData) => VaultData)): VaultData => {
+      const next =
+        typeof updater === 'function' ? updater(vaultDataRef.current) : updater;
+      vaultDataRef.current = next;
+      setVaultData(next);
+      return next;
+    },
+    []
+  );
 
   // Apply theme class to <html>
   useEffect(() => {
@@ -188,9 +298,10 @@ export default function App() {
         hydratedUidRef.current = null;
         setCloudProfile(null);
         setSessions([]);
+        setSyncError(null);
         setIsMigrationOpen(false);
         setMigrationVault(null);
-        setSyncStatus(isOnline ? 'local' : 'offline');
+        setSyncStatus(navigator.onLine ? 'local' : 'offline');
         return;
       }
 
@@ -209,7 +320,7 @@ export default function App() {
       });
     });
     return () => unsub();
-  }, [isOnline]);
+  }, []);
 
   // Persist vault changes locally (encrypted or plaintext)
   useEffect(() => {
@@ -236,7 +347,7 @@ export default function App() {
 
   // Flush offline queue to Cloud SQL
   const flushSyncQueue = useCallback(
-    async (userOverride?: User) => {
+    async (userOverride?: User, options?: { keepalive?: boolean }) => {
       const user = userOverride || firebaseUser;
       if (!user || isLocked) return;
       if (!navigator.onLine) {
@@ -247,7 +358,7 @@ export default function App() {
 
       const queue = loadOfflineQueue(user.uid);
       if (!hasPendingQueueItems(queue)) {
-        setSyncStatus('synced');
+        if (!syncError) setSyncStatus('synced');
         return;
       }
 
@@ -271,26 +382,31 @@ export default function App() {
           queue.dirtyFolderIds.includes(f.id)
         );
 
-        const res = await pushCloudSync(user, {
-          upsertFolders,
-          deletedFolderIds: queue.deletedFolderIds,
-          upsertStories,
-          deletedStoryIds: queue.deletedStoryIds,
-          upsertDocuments,
-          deletedDocumentIds: queue.deletedDocumentIds,
-          preferences: queue.settingsDirty ? snapshot.preferences : undefined,
-          stats: queue.settingsDirty ? snapshot.stats : undefined,
-          theme: queue.settingsDirty ? themeRef.current : undefined,
-        });
+        const res = await pushCloudSync(
+          user,
+          {
+            upsertFolders,
+            deletedFolderIds: queue.deletedFolderIds,
+            upsertStories,
+            deletedStoryIds: queue.deletedStoryIds,
+            upsertDocuments,
+            deletedDocumentIds: queue.deletedDocumentIds,
+            preferences: queue.settingsDirty ? snapshot.preferences : undefined,
+            stats: queue.settingsDirty ? snapshot.stats : undefined,
+            theme: queue.settingsDirty ? themeRef.current : undefined,
+          },
+          options
+        );
 
         clearOfflineQueue(user.uid);
+        setSyncError(null);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
         );
 
         if (res.conflicts.length > 0) {
           handleConflicts(res.conflicts);
-          setVaultData(res.vault);
+          commitVaultData(res.vault);
         }
         setSyncStatus('synced');
       } catch (err) {
@@ -298,25 +414,63 @@ export default function App() {
           await handleSessionRevoked();
         } else {
           console.error('Sync push failed:', err);
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Cloud sync failed. Your edits are saved locally and will retry.';
+          setSyncError(msg);
+          if (err instanceof BackendUnavailableError) {
+            setNoticeBanner(msg);
+          }
           setSyncStatus(navigator.onLine ? 'error' : 'offline');
         }
       } finally {
         isSyncingRef.current = false;
       }
     },
-    [firebaseUser, isLocked, handleConflicts, handleSessionRevoked]
+    [firebaseUser, isLocked, syncError, commitVaultData, handleConflicts, handleSessionRevoked]
   );
 
   // Trigger sync when back online
   useEffect(() => {
-    if (isOnline && firebaseUser && !isLocked && hydratedUidRef.current === firebaseUser.uid) {
-      flushSyncQueue(firebaseUser);
+    if (isOnline && firebaseUser && !isLocked) {
+      if (hydratedUidRef.current !== firebaseUser.uid) {
+        pullAndHydrateCloudRef.current?.(firebaseUser);
+      } else {
+        flushSyncQueue(firebaseUser);
+      }
     }
   }, [isOnline, firebaseUser, isLocked, flushSyncQueue]);
 
+  // Flush pending changes immediately when hiding tab or closing window
+  useEffect(() => {
+    const flushNow = () => {
+      if (!firebaseUser || isLocked || !navigator.onLine) return;
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      const q = loadOfflineQueue(firebaseUser.uid);
+      if (hasPendingQueueItems(q)) {
+        flushSyncQueue(firebaseUser, { keepalive: true });
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushNow);
+    };
+  }, [firebaseUser, isLocked, flushSyncQueue]);
+
   // Enqueue local edits into offline queue & schedule debounced sync
   const enqueueQueueUpdate = useCallback(
-    (updater: (q: OfflineSyncQueue) => void) => {
+    (updater: (q: OfflineSyncQueue) => void, delayMs = 600) => {
       if (!firebaseUser) {
         setSyncStatus(navigator.onLine ? 'local' : 'offline');
         return;
@@ -334,7 +488,7 @@ export default function App() {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = window.setTimeout(() => {
         flushSyncQueue(firebaseUser);
-      }, 900);
+      }, delayMs);
     },
     [firebaseUser, flushSyncQueue]
   );
@@ -347,6 +501,7 @@ export default function App() {
         return;
       }
       setSyncStatus('syncing');
+      setSyncError(null);
       try {
         const [accountRes, sessionList] = await Promise.all([
           fetchAccountProfile(user),
@@ -368,6 +523,7 @@ export default function App() {
             : loadPlainVault() || vaultDataRef.current;
 
           if (hasUserLocalContent(localCandidate)) {
+            hydratedUidRef.current = user.uid;
             setMigrationVault(localCandidate);
             setIsMigrationOpen(true);
             setSyncStatus('saved');
@@ -377,34 +533,72 @@ export default function App() {
         }
 
         const cloud = await pullCloudVault(user);
-        setVaultData(cloud.vault);
+        const currentQueue = loadOfflineQueue(user.uid);
+        const { merged, extraFolders, extraStories, extraDocs } =
+          mergeCloudWithLocalUnsynced(
+            cloud.vault,
+            vaultDataRef.current,
+            cloud.deletedIds,
+            currentQueue
+          );
+
+        commitVaultData(merged);
         setTheme(cloud.theme);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
         );
-        if (cloud.vault.documents[0]) {
-          setPrimaryDocId((prev) => prev || cloud.vault.documents[0].id);
+        if (merged.documents[0]) {
+          setPrimaryDocId((prev) => prev || merged.documents[0].id);
         }
-        if (cloud.vault.stories[0]) {
-          setActiveStoryId((prev) => prev || cloud.vault.stories[0].id);
+        if (merged.stories[0]) {
+          setActiveStoryId((prev) => prev || merged.stories[0].id);
         }
+
+        // If local device had unsynced items not yet in cloud, push them immediately
+        if (extraFolders.length || extraStories.length || extraDocs.length) {
+          const nextQueue = loadOfflineQueue(user.uid);
+          extraFolders.forEach((f) => {
+            if (!nextQueue.dirtyFolderIds.includes(f.id)) nextQueue.dirtyFolderIds.push(f.id);
+          });
+          extraStories.forEach((s) => {
+            if (!nextQueue.dirtyStoryIds.includes(s.id)) nextQueue.dirtyStoryIds.push(s.id);
+          });
+          extraDocs.forEach((d) => {
+            if (!nextQueue.dirtyDocBaseTimes[d.id]) {
+              nextQueue.dirtyDocBaseTimes[d.id] = d.updatedAt;
+            }
+          });
+          saveOfflineQueue(user.uid, nextQueue);
+          await flushSyncQueue(user);
+        }
+
+        hydratedUidRef.current = user.uid;
         setSyncStatus('synced');
       } catch (err) {
+        hydratedUidRef.current = null;
         if (err instanceof SessionRevokedError) {
           await handleSessionRevoked();
         } else {
           console.error('Failed to hydrate cloud vault:', err);
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Failed to connect to cloud vault.';
+          setSyncError(msg);
+          setNoticeBanner(msg);
           setSyncStatus(navigator.onLine ? 'error' : 'offline');
         }
       }
     },
-    [flushSyncQueue, handleSessionRevoked, securityMeta?.encryptionEnabled]
+    [commitVaultData, flushSyncQueue, handleSessionRevoked, securityMeta?.encryptionEnabled]
   );
+
+  const pullAndHydrateCloudRef = useRef<((user: User) => Promise<void>) | null>(null);
+  pullAndHydrateCloudRef.current = pullAndHydrateCloud;
 
   useEffect(() => {
     if (!firebaseUser || isLocked) return;
     if (hydratedUidRef.current === firebaseUser.uid) return;
-    hydratedUidRef.current = firebaseUser.uid;
     pullAndHydrateCloud(firebaseUser);
   }, [firebaseUser, isLocked, pullAndHydrateCloud]);
 
@@ -420,8 +614,16 @@ export default function App() {
       }
       try {
         const cloud = await pullCloudVault(firebaseUser);
-        setVaultData(cloud.vault);
+        const q = loadOfflineQueue(firebaseUser.uid);
+        const { merged } = mergeCloudWithLocalUnsynced(
+          cloud.vault,
+          vaultDataRef.current,
+          cloud.deletedIds,
+          q
+        );
+        commitVaultData(merged);
         setTheme(cloud.theme);
+        setSyncError(null);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
         );
@@ -433,7 +635,7 @@ export default function App() {
       }
     }, 30000);
     return () => window.clearInterval(interval);
-  }, [firebaseUser, isLocked, isOnline, isMigrationOpen, flushSyncQueue, handleSessionRevoked]);
+  }, [firebaseUser, isLocked, isOnline, isMigrationOpen, commitVaultData, flushSyncQueue, handleSessionRevoked]);
 
   const lockVault = useCallback(() => {
     if (!securityMeta?.encryptionEnabled) {
@@ -513,7 +715,7 @@ export default function App() {
     try {
       const result = await unlockVaultWithCredential(credential, mode);
       setDek(result.dek);
-      setVaultData(result.data);
+      commitVaultData(result.data);
       setSecurityMeta(result.meta);
       setIsLocked(false);
       if (result.data.documents[0]) setPrimaryDocId(result.data.documents[0].id);
@@ -534,7 +736,7 @@ export default function App() {
     } else {
       savePlainVault(restoredData);
     }
-    setVaultData(restoredData);
+    commitVaultData(restoredData);
     setIsLocked(false);
     if (restoredData.documents[0]) setPrimaryDocId(restoredData.documents[0].id);
     if (restoredData.stories[0]) setActiveStoryId(restoredData.stories[0].id);
@@ -552,7 +754,7 @@ export default function App() {
           if (!q.dirtyDocBaseTimes[d.id]) q.dirtyDocBaseTimes[d.id] = d.updatedAt;
         });
         q.settingsDirty = true;
-      });
+      }, 200);
     }
   };
 
@@ -562,7 +764,7 @@ export default function App() {
     themeRef.current = next;
     enqueueQueueUpdate((q) => {
       q.settingsDirty = true;
-    });
+    }, 250);
   };
 
   const handleUpdateDocument = useCallback(
@@ -570,7 +772,7 @@ export default function App() {
       let baseUpdatedAt = new Date().toISOString();
       let statsChanged = false;
 
-      setVaultData((prev) => {
+      commitVaultData((prev) => {
         const existing = prev.documents.find((d) => d.id === docId);
         if (existing) {
           baseUpdatedAt = existing.updatedAt;
@@ -624,9 +826,9 @@ export default function App() {
         }
         q.deletedDocumentIds = q.deletedDocumentIds.filter((id) => id !== docId);
         if (statsChanged) q.settingsDirty = true;
-      });
+      }, 650);
     },
-    [enqueueQueueUpdate]
+    [commitVaultData, enqueueQueueUpdate]
   );
 
   const handleCreateDocument = (
@@ -664,19 +866,19 @@ export default function App() {
       updatedAt: nowIso,
     };
 
-    setVaultData((prev) => ({
+    commitVaultData((prev) => ({
       ...prev,
       documents: [newDoc, ...prev.documents],
     }));
     enqueueQueueUpdate((q) => {
       q.dirtyDocBaseTimes[id] = nowIso;
-    });
+    }, 200);
     setPrimaryDocId(id);
     setWorkspace('editor');
   };
 
   const handleDeleteDocument = (docId: string) => {
-    setVaultData((prev) => {
+    commitVaultData((prev) => {
       const remaining = prev.documents.filter((d) => d.id !== docId);
       if (primaryDocId === docId) setPrimaryDocId(remaining[0]?.id || '');
       if (secondaryDocId === docId) setSecondaryDocId(remaining[0]?.id || '');
@@ -687,7 +889,7 @@ export default function App() {
       if (!q.deletedDocumentIds.includes(docId)) {
         q.deletedDocumentIds.push(docId);
       }
-    });
+    }, 200);
   };
 
   const handleCreateFolder = (payload: {
@@ -704,7 +906,7 @@ export default function App() {
       isPrivate: payload.isPrivate,
       createdAt: new Date().toISOString(),
     };
-    setVaultData((prev) => ({
+    commitVaultData((prev) => ({
       ...prev,
       folders: [...prev.folders, folder],
     }));
@@ -712,7 +914,7 @@ export default function App() {
       if (!q.dirtyFolderIds.includes(folder.id)) {
         q.dirtyFolderIds.push(folder.id);
       }
-    });
+    }, 200);
     if (payload.isPrivate) setShowPrivateFolders(true);
   };
 
@@ -741,7 +943,7 @@ export default function App() {
       worldRules: [],
       updatedAt: new Date().toISOString(),
     };
-    setVaultData((prev) => ({
+    commitVaultData((prev) => ({
       ...prev,
       stories: [newStory, ...prev.stories],
     }));
@@ -749,13 +951,13 @@ export default function App() {
       if (!q.dirtyStoryIds.includes(id)) {
         q.dirtyStoryIds.push(id);
       }
-    });
+    }, 200);
     setActiveStoryId(id);
     setWorkspace('studio');
   };
 
   const handleUpdateStory = (storyId: string, patch: Partial<StoryProject>) => {
-    setVaultData((prev) => ({
+    commitVaultData((prev) => ({
       ...prev,
       stories: prev.stories.map((s) =>
         s.id === storyId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s
@@ -765,7 +967,7 @@ export default function App() {
       if (!q.dirtyStoryIds.includes(storyId)) {
         q.dirtyStoryIds.push(storyId);
       }
-    });
+    }, 450);
   };
 
   const handleSaveQuickIdea = (payload: {
@@ -799,7 +1001,7 @@ export default function App() {
         worldRules: [],
         updatedAt: nowIso,
       };
-      setVaultData((prev) => ({
+      commitVaultData((prev) => ({
         ...prev,
         stories: [newStory, ...prev.stories],
       }));
@@ -827,7 +1029,7 @@ export default function App() {
       updatedAt: nowIso,
     };
 
-    setVaultData((prev) => ({
+    commitVaultData((prev) => ({
       ...prev,
       documents: [newDoc, ...prev.documents],
     }));
@@ -837,7 +1039,7 @@ export default function App() {
       if (createdStoryId && !q.dirtyStoryIds.includes(createdStoryId)) {
         q.dirtyStoryIds.push(createdStoryId);
       }
-    });
+    }, 200);
 
     if (payload.convertToStory) {
       setWorkspace('studio');
@@ -874,8 +1076,9 @@ export default function App() {
     }
     const res = await migrateLocalToCloud(firebaseUser, migrationVault, theme);
     markUidMigrated(firebaseUser.uid);
-    setVaultData(res.vault);
+    commitVaultData(res.vault);
     setTheme(res.theme);
+    setSyncError(null);
     setCloudProfile((prev) =>
       prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
     );
@@ -888,6 +1091,11 @@ export default function App() {
     };
   };
 
+  const handleCompleteMigration = () => {
+    setIsMigrationOpen(false);
+    setMigrationVault(null);
+  };
+
   const handleSkipMigration = async () => {
     if (firebaseUser) {
       markUidMigrated(firebaseUser.uid);
@@ -895,14 +1103,19 @@ export default function App() {
       setMigrationVault(null);
       try {
         const cloud = await pullCloudVault(firebaseUser);
-        setVaultData(cloud.vault);
+        commitVaultData(cloud.vault);
         setTheme(cloud.theme);
+        setSyncError(null);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
         );
         setSyncStatus('synced');
       } catch (err) {
         console.error(err);
+        const msg = err instanceof Error ? err.message : 'Failed to load cloud vault.';
+        setSyncError(msg);
+        setNoticeBanner(msg);
+        setSyncStatus('error');
       }
     } else {
       setIsMigrationOpen(false);
@@ -1054,7 +1267,11 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     if (firebaseUser && isOnline) {
-                      flushSyncQueue(firebaseUser);
+                      if (hydratedUidRef.current !== firebaseUser.uid) {
+                        pullAndHydrateCloud(firebaseUser);
+                      } else {
+                        flushSyncQueue(firebaseUser);
+                      }
                     } else {
                       setWorkspace('security');
                     }
@@ -1220,7 +1437,7 @@ export default function App() {
                 isFocusMode={isFocusMode}
                 onUpdateDocument={handleUpdateDocument}
                 onUpdatePreferences={(patch: Partial<EditorPreferences>) => {
-                  setVaultData((prev) => ({
+                  commitVaultData((prev) => ({
                     ...prev,
                     preferences: { ...prev.preferences, ...patch },
                   }));
@@ -1259,7 +1476,7 @@ export default function App() {
                   paneLabel="Pane A"
                   onUpdateDocument={handleUpdateDocument}
                   onUpdatePreferences={(patch) => {
-                    setVaultData((prev) => ({
+                    commitVaultData((prev) => ({
                       ...prev,
                       preferences: { ...prev.preferences, ...patch },
                     }));
@@ -1282,7 +1499,7 @@ export default function App() {
                   paneLabel="Pane B"
                   onUpdateDocument={handleUpdateDocument}
                   onUpdatePreferences={(patch) => {
-                    setVaultData((prev) => ({
+                    commitVaultData((prev) => ({
                       ...prev,
                       preferences: { ...prev.preferences, ...patch },
                     }));
@@ -1349,6 +1566,7 @@ export default function App() {
               cloudUser={cloudProfile}
               sessions={sessions}
               syncStatus={syncStatus}
+              syncError={syncError}
               isSigningInGoogle={isSigningInGoogle}
               hasLocalMigrationCandidate={Boolean(
                 firebaseUser && hasUserLocalContent(loadPlainVault() || vaultData)
@@ -1357,15 +1575,53 @@ export default function App() {
               onGoogleSignOut={handleGoogleSignOut}
               onSyncNow={async () => {
                 if (!firebaseUser) return;
-                await flushSyncQueue(firebaseUser);
-                const latest = await pullCloudVault(firebaseUser);
-                setVaultData(latest.vault);
-                setTheme(latest.theme);
-                setCloudProfile((prev) =>
-                  prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
-                );
-                const updatedSessions = await heartbeatSession(firebaseUser);
-                setSessions(updatedSessions);
+                setSyncError(null);
+                try {
+                  await flushSyncQueue(firebaseUser);
+                  const latest = await pullCloudVault(firebaseUser);
+                  const currentQueue = loadOfflineQueue(firebaseUser.uid);
+                  const { merged, extraFolders, extraStories, extraDocs } =
+                    mergeCloudWithLocalUnsynced(
+                      latest.vault,
+                      vaultDataRef.current,
+                      latest.deletedIds,
+                      currentQueue
+                    );
+
+                  commitVaultData(merged);
+                  setTheme(latest.theme);
+                  setCloudProfile((prev) =>
+                    prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
+                  );
+
+                  if (extraFolders.length || extraStories.length || extraDocs.length) {
+                    const nextQ = loadOfflineQueue(firebaseUser.uid);
+                    extraFolders.forEach((f) => {
+                      if (!nextQ.dirtyFolderIds.includes(f.id)) nextQ.dirtyFolderIds.push(f.id);
+                    });
+                    extraStories.forEach((s) => {
+                      if (!nextQ.dirtyStoryIds.includes(s.id)) nextQ.dirtyStoryIds.push(s.id);
+                    });
+                    extraDocs.forEach((d) => {
+                      if (!nextQ.dirtyDocBaseTimes[d.id]) {
+                        nextQ.dirtyDocBaseTimes[d.id] = d.updatedAt;
+                      }
+                    });
+                    saveOfflineQueue(firebaseUser.uid, nextQ);
+                    await flushSyncQueue(firebaseUser);
+                  }
+
+                  const updatedSessions = await heartbeatSession(firebaseUser);
+                  setSessions(updatedSessions);
+                  hydratedUidRef.current = firebaseUser.uid;
+                  setSyncStatus('synced');
+                } catch (err) {
+                  const msg =
+                    err instanceof Error ? err.message : 'Cloud sync failed.';
+                  setSyncError(msg);
+                  setSyncStatus(navigator.onLine ? 'error' : 'offline');
+                  throw err;
+                }
               }}
               onOpenMigration={() => {
                 setMigrationVault(loadPlainVault() || vaultData);
@@ -1406,7 +1662,7 @@ export default function App() {
                 setSecurityMeta(updated);
               }}
               onUpdateAutoLock={(minutes) => {
-                setVaultData((prev) => ({
+                commitVaultData((prev) => ({
                   ...prev,
                   preferences: { ...prev.preferences, autoLockMinutes: minutes },
                 }));
@@ -1424,7 +1680,7 @@ export default function App() {
                 const changedDocIds: string[] = [];
                 const baseTimes: Record<string, string> = {};
 
-                setVaultData((prev) => {
+                commitVaultData((prev) => {
                   const nextFolders = prev.folders.map((f) =>
                     f.id === folderId ? { ...f, isPrivate: !f.isPrivate } : f
                   );
@@ -1445,7 +1701,7 @@ export default function App() {
                   changedDocIds.forEach((docId) => {
                     if (!q.dirtyDocBaseTimes[docId]) q.dirtyDocBaseTimes[docId] = baseTimes[docId];
                   });
-                });
+                }, 250);
               }}
               onToggleShowPrivateFolders={() => setShowPrivateFolders((p) => !p)}
               onRestoreVault={handleRestoreBackup}
@@ -1486,6 +1742,7 @@ export default function App() {
             localVault={migrationVault}
             userEmail={firebaseUser.email || ''}
             onMigrate={handleRunMigration}
+            onComplete={handleCompleteMigration}
             onSkip={handleSkipMigration}
           />
         )}

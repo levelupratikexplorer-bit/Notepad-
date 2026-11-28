@@ -87,6 +87,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastDocIdRef = useRef<string>(doc.id);
+  const pendingPatchRef = useRef<{ docId: string; patch: Partial<VaultDocument> } | null>(null);
+  const onUpdateDocRef = useRef(onUpdateDocument);
+  onUpdateDocRef.current = onUpdateDocument;
 
   const [title, setTitle] = useState(doc.title);
   const [subtitle, setSubtitle] = useState(doc.subtitle);
@@ -99,16 +102,39 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [showWikiPicker, setShowWikiPicker] = useState(false);
   const [newTag, setNewTag] = useState('');
 
+  const flushPendingSave = () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (pendingPatchRef.current) {
+      const { docId, patch } = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      onUpdateDocRef.current(docId, patch);
+      setSaveState('saved');
+    }
+  };
+
   useEffect(() => {
-    setTitle(doc.title);
-    setSubtitle(doc.subtitle);
-    if (editorRef.current && lastDocIdRef.current !== doc.id) {
-      editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+    if (lastDocIdRef.current !== doc.id) {
+      flushPendingSave();
+      if (editorRef.current) {
+        editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+      }
       lastDocIdRef.current = doc.id;
       setSaveState('saved');
-    } else if (editorRef.current && editorRef.current.innerHTML === '' && doc.content) {
-      editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+    } else if (
+      editorRef.current &&
+      document.activeElement !== editorRef.current &&
+      !pendingPatchRef.current
+    ) {
+      const cleanIncoming = sanitizeEditorHtml(doc.content);
+      if (editorRef.current.innerHTML !== cleanIncoming) {
+        editorRef.current.innerHTML = cleanIncoming;
+      }
     }
+    setTitle(doc.title);
+    setSubtitle(doc.subtitle);
   }, [doc.id, doc.title, doc.subtitle, doc.content]);
 
   useEffect(() => {
@@ -119,18 +145,32 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   }, []);
 
   useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushPendingSave();
     };
   }, []);
 
   const scheduleSave = (nextPatch: Partial<VaultDocument>) => {
     setSaveState('saving');
+    const prevPending = pendingPatchRef.current;
+    pendingPatchRef.current = {
+      docId: doc.id,
+      patch:
+        prevPending && prevPending.docId === doc.id
+          ? { ...prevPending.patch, ...nextPatch }
+          : nextPatch,
+    };
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      onUpdateDocument(doc.id, nextPatch);
-      setSaveState('saved');
-    }, 350);
+      flushPendingSave();
+    }, 300);
   };
 
   const handleTitleChange = (val: string) => {
