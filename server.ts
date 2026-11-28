@@ -157,7 +157,7 @@ async function startServer() {
           return;
         }
         const code = result.code
-          .replace('transport.connect(createHMRHandler(handleMessage));', '/* HMR WebSocket disabled */')
+          .replaceAll('await wsTransport.connect(handlers);', 'return;')
           .replace('ws.send(JSON.stringify(data));', 'if (ws?.readyState === 1) ws.send(JSON.stringify(data));');
         res.setHeader('Content-Type', 'application/javascript');
         res.send(code);
