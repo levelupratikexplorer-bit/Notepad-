@@ -15,15 +15,28 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
 
     const map = new Map(attachments.map((a) => [a.id, a]));
     const parsed = new DOMParser().parseFromString(clean, 'text/html');
+    parsed.querySelectorAll<HTMLElement>('div.ink-image-row').forEach((row) => {
+      const rowPct = Number(row.getAttribute('data-pct'));
+      if (Number.isFinite(rowPct) && rowPct >= 25 && rowPct <= 100) {
+        row.style.width = `${Math.round(rowPct)}%`;
+        row.style.maxWidth = `${Math.round(rowPct)}%`;
+      }
+    });
     parsed.querySelectorAll<HTMLElement>('figure.ink-image-block').forEach((fig) => {
       const size = fig.getAttribute('data-size');
       const customW = Number(fig.getAttribute('data-width'));
-      if (size === 'custom' && Number.isFinite(customW) && customW >= 100) {
-        if (fig.closest('.ink-image-row')) {
+      const customPct = Number(fig.getAttribute('data-pct'));
+      if (fig.closest('.ink-image-row')) {
+        if (Number.isFinite(customPct) && customPct >= 10 && customPct <= 100) {
+          fig.style.flex = `${Math.round(customPct)} 1 0`;
+        } else if (size === 'custom' && Number.isFinite(customW) && customW >= 50) {
           fig.style.flex = `${Math.round(customW)} 1 0`;
-        } else {
-          fig.style.width = `${Math.round(customW)}px`;
         }
+      } else if (Number.isFinite(customPct) && customPct >= 10 && customPct <= 100) {
+        fig.style.width = `${Math.round(customPct)}%`;
+        fig.style.maxWidth = `${Math.round(customPct)}%`;
+      } else if (size === 'custom' && Number.isFinite(customW) && customW >= 50) {
+        fig.style.width = `${Math.round(customW)}px`;
       }
       const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
       const attId = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');

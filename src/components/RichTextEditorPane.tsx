@@ -104,14 +104,24 @@ interface ImageBlockMeta {
   fit: ImageFitMode;
   align: ImageAlignMode;
   width?: number;
+  photoPct: number;
   caption: string;
   inRow: boolean;
   rowIndex: number;
   rowCount: number;
   rowAlign: ImageAlignMode;
   rowSize: ImageDisplaySize;
+  rowPct: number;
+  rowGap: 'compact' | 'normal' | 'wide';
   canJoinAdjacent: boolean;
   rect: {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    bottom: number;
+  };
+  rowRect?: {
     top: number;
     left: number;
     width: number;
@@ -170,6 +180,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [showWikiPicker, setShowWikiPicker] = useState(false);
   const [showImagePicker, setShowImagePicker] = useState(false);
   const [isAddingBesideMode, setIsAddingBesideMode] = useState(false);
+  const [isVaultMultiSelect, setIsVaultMultiSelect] = useState(false);
+  const [selectedVaultAttIds, setSelectedVaultAttIds] = useState<string[]>([]);
   const [newTag, setNewTag] = useState('');
 
   // Image upload, drag-drop, error & contextual toolbar states
@@ -186,7 +198,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [isEditingCaption, setIsEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
   const isComposingCaptionRef = useRef(false);
-  const [resizingWidthPx, setResizingWidthPx] = useState<number | null>(null);
+  const [resizingLabel, setResizingLabel] = useState<string | null>(null);
 
   // Fullscreen image viewer state
   const [viewerImages, setViewerImages] = useState<ViewerImageItem[]>([]);
@@ -238,10 +250,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
     const containerRect = canvasContainerRef.current.getBoundingClientRect();
     const figRect = figureEl.getBoundingClientRect();
+    const editorWidth = Math.max(240, editorRef.current?.clientWidth || containerRect.width || 720);
     const sizeAttr = (figureEl.getAttribute('data-size') || 'medium') as ImageDisplaySize;
     const fitAttr = (figureEl.getAttribute('data-fit') || 'fit') as ImageFitMode;
     const alignAttr = (figureEl.getAttribute('data-align') || 'center') as ImageAlignMode;
     const widthNum = Number(figureEl.getAttribute('data-width'));
+    const rawFigPct = Number(figureEl.getAttribute('data-pct'));
     const captionEl = figureEl.querySelector('figcaption.ink-image-caption');
 
     const rowEl = figureEl.parentElement?.classList.contains('ink-image-row')
@@ -256,23 +270,56 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const rowIndex = inRow ? rowFigures.indexOf(figureEl) : 0;
     const rowAlign = (rowEl?.getAttribute('data-align') || 'center') as ImageAlignMode;
     const rowSize = (rowEl?.getAttribute('data-size') || '100') as ImageDisplaySize;
-    const canJoinAdjacent =
-      !inRow &&
-      (isImageBlockOrRow(figureEl.previousElementSibling) ||
-        isImageBlockOrRow(figureEl.nextElementSibling));
+    const rawRowPct = Number(rowEl?.getAttribute('data-pct'));
+    const rawGap = rowEl?.getAttribute('data-gap');
+    const rowGap: 'compact' | 'normal' | 'wide' =
+      rawGap === 'compact' || rawGap === 'wide' ? rawGap : 'normal';
+
+    const rowRectRaw = rowEl?.getBoundingClientRect();
+    const rowPct = inRow
+      ? Number.isFinite(rawRowPct) && rawRowPct >= 25 && rawRowPct <= 100
+        ? Math.round(rawRowPct)
+        : rowRectRaw && editorWidth > 0
+          ? Math.max(25, Math.min(100, Math.round((rowRectRaw.width / editorWidth) * 100)))
+          : 100
+      : 100;
+
+    let photoPct = 45;
+    if (inRow) {
+      const totalFigWidths = rowFigures.reduce((sum, f) => sum + f.getBoundingClientRect().width, 0);
+      if (Number.isFinite(rawFigPct) && rawFigPct >= 10 && rawFigPct <= 100) {
+        photoPct = Math.round(rawFigPct);
+      } else if (totalFigWidths > 0) {
+        photoPct = Math.max(10, Math.min(90, Math.round((figRect.width / totalFigWidths) * 100)));
+      } else {
+        photoPct = Math.round(100 / Math.max(1, rowFigures.length));
+      }
+    } else if (Number.isFinite(rawFigPct) && rawFigPct >= 10 && rawFigPct <= 100) {
+      photoPct = Math.round(rawFigPct);
+    } else if (editorWidth > 0) {
+      photoPct = Math.max(15, Math.min(100, Math.round((figRect.width / editorWidth) * 100)));
+    }
+
+    const canJoinAdjacent = inRow && rowEl
+      ? isImageBlockOrRow(rowEl.previousElementSibling) || isImageBlockOrRow(rowEl.nextElementSibling)
+      : isImageBlockOrRow(figureEl.previousElementSibling) ||
+        isImageBlockOrRow(figureEl.nextElementSibling);
 
     return {
       attId,
       size: sizeAttr,
       fit: fitAttr,
       align: alignAttr,
-      width: Number.isFinite(widthNum) && widthNum >= 100 ? widthNum : undefined,
+      width: Number.isFinite(widthNum) && widthNum >= 50 ? widthNum : undefined,
+      photoPct,
       caption: captionEl?.textContent || '',
       inRow,
       rowIndex,
       rowCount: rowFigures.length,
       rowAlign,
       rowSize,
+      rowPct,
+      rowGap,
       canJoinAdjacent,
       rect: {
         top: figRect.top - containerRect.top,
@@ -281,6 +328,15 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         height: figRect.height,
         bottom: figRect.bottom - containerRect.top,
       },
+      rowRect: rowRectRaw
+        ? {
+            top: rowRectRaw.top - containerRect.top,
+            left: rowRectRaw.left - containerRect.left,
+            width: rowRectRaw.width,
+            height: rowRectRaw.height,
+            bottom: rowRectRaw.bottom - containerRect.top,
+          }
+        : undefined,
     };
   }, []);
 
@@ -299,6 +355,23 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const hydrateEditorImages = useCallback(() => {
     const root = editorRef.current;
     if (!root) return;
+
+    const rows = root.querySelectorAll<HTMLElement>('div.ink-image-row');
+    rows.forEach((row) => {
+      const childFigs = Array.from(row.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      row.setAttribute('data-count', String(childFigs.length));
+      const rowPct = Number(row.getAttribute('data-pct'));
+      if (Number.isFinite(rowPct) && rowPct >= 25 && rowPct <= 100) {
+        row.style.width = `${Math.round(rowPct)}%`;
+        row.style.maxWidth = `${Math.round(rowPct)}%`;
+      } else {
+        row.style.removeProperty('width');
+        row.style.removeProperty('max-width');
+      }
+    });
+
     const figures = root.querySelectorAll<HTMLElement>('figure.ink-image-block');
     figures.forEach((fig) => {
       const attId = fig.getAttribute('data-att-id');
@@ -306,19 +379,28 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const inRow = Boolean(fig.closest('.ink-image-row'));
       const sizeAttr = fig.getAttribute('data-size');
       const customWidth = Number(fig.getAttribute('data-width'));
+      const customPct = Number(fig.getAttribute('data-pct'));
       if (inRow) {
         fig.style.removeProperty('width');
-        if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 100) {
+        fig.style.removeProperty('max-width');
+        if (Number.isFinite(customPct) && customPct >= 10 && customPct <= 100) {
+          fig.style.flex = `${Math.round(customPct)} 1 0`;
+        } else if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 50) {
           fig.style.flex = `${Math.round(customWidth)} 1 0`;
         } else {
           fig.style.removeProperty('flex');
         }
       } else {
         fig.style.removeProperty('flex');
-        if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 100) {
+        if (Number.isFinite(customPct) && customPct >= 15 && customPct <= 100) {
+          fig.style.width = `${Math.round(customPct)}%`;
+          fig.style.maxWidth = `${Math.round(customPct)}%`;
+        } else if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 50) {
           fig.style.width = `${Math.round(customWidth)}px`;
+          fig.style.maxWidth = '100%';
         } else {
           fig.style.removeProperty('width');
+          fig.style.removeProperty('max-width');
         }
       }
 
@@ -520,11 +602,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     row.setAttribute('data-layout', 'row');
     row.setAttribute('data-align', align);
     row.setAttribute('data-size', size);
+    row.setAttribute('data-gap', 'normal');
+    row.setAttribute('data-count', String(figures.length));
     row.setAttribute('contenteditable', 'false');
     figures.forEach((fig) => {
       fig.setAttribute('data-align', 'center');
+      fig.setAttribute('data-size', 'medium');
       fig.removeAttribute('data-width');
+      fig.removeAttribute('data-pct');
       fig.style.removeProperty('width');
+      fig.style.removeProperty('max-width');
       fig.style.removeProperty('flex');
       row.appendChild(fig);
     });
@@ -679,18 +766,40 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
     if (existingRow) {
       const frag = document.createDocumentFragment();
-      newFigures.forEach((f) => frag.appendChild(f));
+      newFigures.forEach((f) => {
+        f.setAttribute('data-size', 'medium');
+        f.removeAttribute('data-width');
+        f.removeAttribute('data-pct');
+        f.style.removeProperty('width');
+        f.style.removeProperty('max-width');
+        f.style.removeProperty('flex');
+        frag.appendChild(f);
+      });
       if (position === 'before') {
         targetFig.before(frag);
       } else {
         targetFig.after(frag);
       }
+      // Rebalance row shares cleanly when expanding to 3, 4, or more images
+      const allRowFigs = Array.from(existingRow.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      existingRow.setAttribute('data-count', String(allRowFigs.length));
+      allRowFigs.forEach((f) => {
+        f.setAttribute('data-size', 'medium');
+        f.removeAttribute('data-width');
+        f.removeAttribute('data-pct');
+        f.style.removeProperty('flex');
+      });
     } else {
       const row = createImageRowElement([], 'center', '100');
       targetFig.replaceWith(row);
       targetFig.setAttribute('data-align', 'center');
+      targetFig.setAttribute('data-size', 'medium');
       targetFig.removeAttribute('data-width');
+      targetFig.removeAttribute('data-pct');
       targetFig.style.removeProperty('width');
+      targetFig.style.removeProperty('max-width');
       targetFig.style.removeProperty('flex');
 
       if (position === 'before') {
@@ -700,6 +809,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         row.appendChild(targetFig);
         newFigures.forEach((f) => row.appendChild(f));
       }
+      row.setAttribute('data-count', String(row.children.length));
 
       if (!row.nextSibling) {
         const trailingP = document.createElement('p');
@@ -812,6 +922,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   };
 
   const handleReuseVaultAttachment = async (att: VaultAttachment) => {
+    if (isVaultMultiSelect) {
+      setSelectedVaultAttIds((prev) =>
+        prev.includes(att.id) ? prev.filter((id) => id !== att.id) : [...prev, att.id]
+      );
+      return;
+    }
     const besideTarget = besideTargetFigureRef.current;
     besideTargetFigureRef.current = null;
     setIsAddingBesideMode(false);
@@ -826,6 +942,35 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       insertImagesBesideFigure(besideTarget, [att], 'after');
     } else {
       insertImageBlocksAtRange([att]);
+    }
+  };
+
+  const handleInsertSelectedVaultImages = async () => {
+    const chosen = selectedVaultAttIds
+      .map((id) => attachmentMap.get(id))
+      .filter((a): a is VaultAttachment => Boolean(a));
+    if (chosen.length === 0) return;
+
+    const besideTarget = besideTargetFigureRef.current;
+    besideTargetFigureRef.current = null;
+    setIsAddingBesideMode(false);
+    setIsVaultMultiSelect(false);
+    setSelectedVaultAttIds([]);
+    setShowImagePicker(false);
+    setImageError(null);
+
+    for (const att of chosen) {
+      if (!att.noteIds.includes(doc.id)) {
+        await onUpdateAttachment(att.id, {
+          noteIds: [...att.noteIds, doc.id],
+        });
+      }
+    }
+
+    if (besideTarget && besideTarget.isConnected) {
+      insertImagesBesideFigure(besideTarget, chosen, 'after');
+    } else {
+      insertImageBlocksAtRange(chosen);
     }
   };
 
@@ -1312,16 +1457,154 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const rowEl = fig.parentElement?.classList.contains('ink-image-row')
         ? fig.parentElement
         : null;
-      if (rowEl && (size === '50' || size === '75' || size === '100')) {
-        rowEl.setAttribute('data-size', size);
+      if (rowEl) {
+        const numeric = Number(size);
+        if (Number.isFinite(numeric) && numeric >= 25 && numeric <= 100) {
+          rowEl.setAttribute('data-size', size === '33' || size === '66' ? 'custom' : size);
+          rowEl.setAttribute('data-pct', String(numeric));
+          if (numeric === 100) {
+            rowEl.setAttribute('data-align', 'center');
+          }
+        }
         return;
       }
       fig.setAttribute('data-size', size);
-      if (size !== 'custom') {
-        fig.removeAttribute('data-width');
-        fig.style.removeProperty('width');
-        fig.style.removeProperty('flex');
+      fig.removeAttribute('data-width');
+      const numeric = Number(size);
+      if (Number.isFinite(numeric) && numeric >= 15 && numeric <= 100) {
+        fig.setAttribute('data-pct', String(numeric));
+        if (numeric === 100) {
+          fig.setAttribute('data-align', 'center');
+        }
+      } else {
+        fig.removeAttribute('data-pct');
       }
+      fig.style.removeProperty('width');
+      fig.style.removeProperty('max-width');
+      fig.style.removeProperty('flex');
+    });
+  };
+
+  // Smoothly resize either standalone image width (15-100%) or individual photo share inside a 2/3/4-image row
+  const handleSetPhotoPct = (nextPctRaw: number) => {
+    mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (!rowEl) {
+        const clamped = Math.max(15, Math.min(100, Math.round(nextPctRaw)));
+        fig.setAttribute('data-size', 'custom');
+        fig.setAttribute('data-pct', String(clamped));
+        fig.removeAttribute('data-width');
+        if (clamped === 100) {
+          fig.setAttribute('data-align', 'center');
+        }
+        return;
+      }
+
+      const rowFigs = Array.from(rowEl.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      if (rowFigs.length < 2) return;
+      const minShare = 12;
+      const maxShare = Math.max(minShare, 100 - minShare * (rowFigs.length - 1));
+      const targetPct = Math.max(minShare, Math.min(maxShare, Math.round(nextPctRaw)));
+
+      const currentShares = rowFigs.map((f) => {
+        const stored = Number(f.getAttribute('data-pct'));
+        if (Number.isFinite(stored) && stored >= 10) return stored;
+        const w = f.getBoundingClientRect().width;
+        return w > 0 ? w : 100;
+      });
+      const activeIdx = rowFigs.indexOf(fig);
+      const otherSum = currentShares.reduce((acc, v, idx) => (idx === activeIdx ? acc : acc + v), 0);
+      const remainingPct = 100 - targetPct;
+
+      const nextShares = rowFigs.map((_, idx) => {
+        if (idx === activeIdx) return targetPct;
+        const rawShare =
+          otherSum > 0
+            ? (currentShares[idx] / otherSum) * remainingPct
+            : remainingPct / (rowFigs.length - 1);
+        return Math.max(minShare, Math.round(rawShare));
+      });
+
+      // Keep total normalized cleanly around 100
+      const actualSum = nextShares.reduce((a, b) => a + b, 0);
+      const diff = 100 - actualSum;
+      if (diff !== 0) {
+        const adjustIdx = rowFigs.findIndex((_, idx) => idx !== activeIdx);
+        if (adjustIdx >= 0) {
+          nextShares[adjustIdx] = Math.max(minShare, nextShares[adjustIdx] + diff);
+        }
+      }
+
+      rowFigs.forEach((f, idx) => {
+        f.setAttribute('data-size', 'custom');
+        f.setAttribute('data-pct', String(nextShares[idx]));
+        f.removeAttribute('data-width');
+      });
+    });
+  };
+
+  // Smoothly resize the entire 2/3/4-image row width (25-100%)
+  const handleSetRowPct = (nextPctRaw: number) => {
+    mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (!rowEl) return;
+      const clamped = Math.max(25, Math.min(100, Math.round(nextPctRaw)));
+      rowEl.setAttribute('data-size', 'custom');
+      rowEl.setAttribute('data-pct', String(clamped));
+      if (clamped > 85 && rowEl.getAttribute('data-align') !== 'center') {
+        rowEl.setAttribute('data-align', 'center');
+      }
+    });
+  };
+
+  const handleEqualizeRow = () => {
+    mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (!rowEl) return;
+      const rowFigs = Array.from(rowEl.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      rowFigs.forEach((f) => {
+        f.setAttribute('data-size', 'medium');
+        f.removeAttribute('data-pct');
+        f.removeAttribute('data-width');
+        f.style.removeProperty('flex');
+      });
+    });
+  };
+
+  const handleCycleRowGap = () => {
+    mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (!rowEl) return;
+      const cur = rowEl.getAttribute('data-gap') || 'normal';
+      const next = cur === 'normal' ? 'compact' : cur === 'compact' ? 'wide' : 'normal';
+      rowEl.setAttribute('data-gap', next);
+    });
+  };
+
+  const handleSetRowFitAll = (fit: ImageFitMode) => {
+    mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (!rowEl) {
+        fig.setAttribute('data-fit', fit);
+        return;
+      }
+      rowEl.querySelectorAll<HTMLElement>('figure.ink-image-block').forEach((f) => {
+        f.setAttribute('data-fit', fit);
+      });
     });
   };
 
@@ -1338,16 +1621,27 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         : null;
       if (rowEl) {
         rowEl.setAttribute('data-align', align);
-        if ((align === 'left' || align === 'right') && rowEl.getAttribute('data-size') === '100') {
-          rowEl.setAttribute('data-size', '50');
+        const curPct = Number(rowEl.getAttribute('data-pct'));
+        if (
+          (align === 'left' || align === 'right') &&
+          (rowEl.getAttribute('data-size') === '100' || curPct > 85 || !Number.isFinite(curPct))
+        ) {
+          rowEl.setAttribute('data-size', 'custom');
+          rowEl.setAttribute('data-pct', '62');
         }
         return;
       }
       fig.setAttribute('data-align', align);
-      if ((align === 'left' || align === 'right') && fig.getAttribute('data-size') === '100') {
+      const curFigPct = Number(fig.getAttribute('data-pct'));
+      if (
+        (align === 'left' || align === 'right') &&
+        (fig.getAttribute('data-size') === '100' || curFigPct > 85)
+      ) {
         fig.setAttribute('data-size', 'medium');
         fig.removeAttribute('data-width');
+        fig.removeAttribute('data-pct');
         fig.style.removeProperty('width');
+        fig.style.removeProperty('max-width');
       }
     });
   };
@@ -1364,42 +1658,100 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
   const handleJoinWithAdjacentImage = () => {
     const fig = activeFigureEl;
-    if (!fig || fig.parentElement?.classList.contains('ink-image-row')) return;
+    if (!fig) return;
+
+    const currentRow = fig.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+
+    const resetFigureForRow = (el: HTMLElement) => {
+      el.setAttribute('data-align', 'center');
+      el.setAttribute('data-size', 'medium');
+      el.removeAttribute('data-width');
+      el.removeAttribute('data-pct');
+      el.style.removeProperty('width');
+      el.style.removeProperty('max-width');
+      el.style.removeProperty('flex');
+    };
+
+    if (currentRow) {
+      const next = currentRow.nextElementSibling;
+      const prev = currentRow.previousElementSibling;
+      if (next instanceof HTMLElement && next.classList.contains('ink-image-block')) {
+        resetFigureForRow(next);
+        currentRow.appendChild(next);
+      } else if (next instanceof HTMLElement && next.classList.contains('ink-image-row')) {
+        Array.from(next.children).forEach((child) => {
+          if (child instanceof HTMLElement && child.classList.contains('ink-image-block')) {
+            resetFigureForRow(child);
+            currentRow.appendChild(child);
+          }
+        });
+        next.remove();
+      } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-block')) {
+        resetFigureForRow(prev);
+        currentRow.prepend(prev);
+      } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-row')) {
+        const prevFigs = Array.from(prev.children).filter(
+          (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+        );
+        for (let i = prevFigs.length - 1; i >= 0; i--) {
+          resetFigureForRow(prevFigs[i]);
+          currentRow.prepend(prevFigs[i]);
+        }
+        prev.remove();
+      } else {
+        return;
+      }
+      Array.from(currentRow.children).forEach((child) => {
+        if (child instanceof HTMLElement && child.classList.contains('ink-image-block')) {
+          resetFigureForRow(child);
+        }
+      });
+      currentRow.setAttribute('data-count', String(currentRow.children.length));
+      hydrateEditorImages();
+      handleEditorInput();
+      selectFigure(fig);
+      return;
+    }
+
     const next = fig.nextElementSibling;
     const prev = fig.previousElementSibling;
 
     if (next instanceof HTMLElement && next.classList.contains('ink-image-row')) {
-      fig.setAttribute('data-align', 'center');
-      fig.removeAttribute('data-width');
-      fig.style.removeProperty('width');
+      resetFigureForRow(fig);
       next.prepend(fig);
+      Array.from(next.children).forEach((c) => {
+        if (c instanceof HTMLElement && c.classList.contains('ink-image-block')) {
+          resetFigureForRow(c);
+        }
+      });
+      next.setAttribute('data-count', String(next.children.length));
     } else if (next instanceof HTMLElement && next.classList.contains('ink-image-block')) {
       const row = createImageRowElement([], 'center', '100');
       fig.replaceWith(row);
       row.appendChild(fig);
       row.appendChild(next);
-      fig.setAttribute('data-align', 'center');
-      fig.removeAttribute('data-width');
-      fig.style.removeProperty('width');
-      next.setAttribute('data-align', 'center');
-      next.removeAttribute('data-width');
-      next.style.removeProperty('width');
+      resetFigureForRow(fig);
+      resetFigureForRow(next);
+      row.setAttribute('data-count', '2');
     } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-row')) {
-      fig.setAttribute('data-align', 'center');
-      fig.removeAttribute('data-width');
-      fig.style.removeProperty('width');
+      resetFigureForRow(fig);
       prev.appendChild(fig);
+      Array.from(prev.children).forEach((c) => {
+        if (c instanceof HTMLElement && c.classList.contains('ink-image-block')) {
+          resetFigureForRow(c);
+        }
+      });
+      prev.setAttribute('data-count', String(prev.children.length));
     } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-block')) {
       const row = createImageRowElement([], 'center', '100');
       prev.replaceWith(row);
       row.appendChild(prev);
       row.appendChild(fig);
-      prev.setAttribute('data-align', 'center');
-      prev.removeAttribute('data-width');
-      prev.style.removeProperty('width');
-      fig.setAttribute('data-align', 'center');
-      fig.removeAttribute('data-width');
-      fig.style.removeProperty('width');
+      resetFigureForRow(prev);
+      resetFigureForRow(fig);
+      row.setAttribute('data-count', '2');
     } else {
       return;
     }
@@ -1445,7 +1797,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       childFig.setAttribute('data-align', targetAlign);
       childFig.setAttribute('data-size', 'medium');
       childFig.removeAttribute('data-width');
+      childFig.removeAttribute('data-pct');
       childFig.style.removeProperty('width');
+      childFig.style.removeProperty('max-width');
       childFig.style.removeProperty('flex');
       frag.appendChild(childFig);
     });
@@ -1514,9 +1868,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         sole.setAttribute('data-align', rowAlign === 'left' ? 'left' : 'right');
         sole.setAttribute('data-size', 'medium');
         sole.removeAttribute('data-width');
+        sole.removeAttribute('data-pct');
         sole.style.removeProperty('width');
+        sole.style.removeProperty('max-width');
         sole.style.removeProperty('flex');
         parentRow.replaceWith(sole);
+      } else {
+        parentRow.setAttribute('data-count', String(remaining.length));
+        remaining.forEach((f) => {
+          f.setAttribute('data-size', 'medium');
+          f.removeAttribute('data-pct');
+          f.removeAttribute('data-width');
+          f.style.removeProperty('flex');
+        });
       }
     }
 
@@ -1543,7 +1907,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     replaceInputRef.current?.click();
   };
 
-  // Interactive edge drag-to-resize handle
+  // Interactive edge drag-to-resize handle (standalone % OR column-split inside 2/3/4-image row)
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const fig = activeFigureEl;
     if (!fig || !editorRef.current) return;
@@ -1552,36 +1916,92 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     selectFigure(fig);
 
     const startX = e.clientX;
-    const startWidth = fig.getBoundingClientRect().width;
-    const inRow = Boolean(fig.parentElement?.classList.contains('ink-image-row'));
-    const align = (fig.getAttribute('data-align') || 'right') as ImageAlignMode;
+    const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
     const editorWidth = Math.max(240, editorRef.current.clientWidth);
-    const maxAllowedWidth = inRow
-      ? Math.max(220, Math.round(editorWidth * 0.75))
-      : align === 'center'
-        ? editorWidth
-        : Math.max(200, Math.round(editorWidth * 0.85));
 
-    setResizingWidthPx(Math.round(startWidth));
+    if (rowEl) {
+      const rowFigs = Array.from(rowEl.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      if (rowFigs.length < 2) return;
+      const figIdx = rowFigs.indexOf(fig);
+      const isLast = figIdx === rowFigs.length - 1;
+      const neighborIdx = isLast ? figIdx - 1 : figIdx + 1;
+      const neighborFig = rowFigs[neighborIdx];
+      if (!neighborFig) return;
+
+      const startWidths = rowFigs.map((f) => f.getBoundingClientRect().width);
+      const totalWidth = Math.max(100, startWidths.reduce((a, b) => a + b, 0));
+      const startShares = startWidths.map((w) => (w / totalWidth) * 100);
+      const pairShareSum = startShares[figIdx] + startShares[neighborIdx];
+      const minShare = 12;
+
+      setResizingLabel(`${Math.round(startShares[figIdx])}%`);
+
+      const onMove = (moveEv: PointerEvent) => {
+        const dx = moveEv.clientX - startX;
+        const deltaPct = (dx / totalWidth) * 100;
+        const nextSelfRaw = isLast ? startShares[figIdx] - deltaPct : startShares[figIdx] + deltaPct;
+        const nextSelf = Math.round(
+          Math.max(minShare, Math.min(pairShareSum - minShare, nextSelfRaw))
+        );
+        const nextNeighbor = Math.max(minShare, Math.round(pairShareSum - nextSelf));
+
+        rowFigs.forEach((f, idx) => {
+          const share =
+            idx === figIdx
+              ? nextSelf
+              : idx === neighborIdx
+                ? nextNeighbor
+                : Math.max(minShare, Math.round(startShares[idx]));
+          f.setAttribute('data-size', 'custom');
+          f.setAttribute('data-pct', String(share));
+          f.removeAttribute('data-width');
+          f.style.flex = `${share} 1 0`;
+        });
+        setResizingLabel(`${nextSelf}%`);
+        setSelectedMeta(readFigureMeta(fig));
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        setResizingLabel(null);
+        handleEditorInput();
+        setSelectedMeta(readFigureMeta(fig));
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      return;
+    }
+
+    const startWidth = fig.getBoundingClientRect().width;
+    const align = (fig.getAttribute('data-align') || 'right') as ImageAlignMode;
+    setResizingLabel(`${Math.round((startWidth / editorWidth) * 100)}%`);
 
     const onMove = (moveEv: PointerEvent) => {
       const rawDelta =
-        !inRow && align === 'right'
+        align === 'right'
           ? startX - moveEv.clientX
-          : !inRow && align === 'center'
+          : align === 'center'
             ? (moveEv.clientX - startX) * 2
             : moveEv.clientX - startX;
+      const maxAllowedPx = align === 'center' ? editorWidth : Math.round(editorWidth * 0.85);
       const nextWidth = Math.round(
-        Math.min(maxAllowedWidth, Math.max(100, startWidth + rawDelta))
+        Math.min(maxAllowedPx, Math.max(Math.round(editorWidth * 0.15), startWidth + rawDelta))
       );
+      const nextPct = Math.max(15, Math.min(100, Math.round((nextWidth / editorWidth) * 100)));
       fig.setAttribute('data-size', 'custom');
-      fig.setAttribute('data-width', String(nextWidth));
-      if (inRow) {
-        fig.style.flex = `${nextWidth} 1 0`;
-      } else {
-        fig.style.width = `${nextWidth}px`;
-      }
-      setResizingWidthPx(nextWidth);
+      fig.setAttribute('data-pct', String(nextPct));
+      fig.removeAttribute('data-width');
+      fig.style.width = `${nextPct}%`;
+      fig.style.maxWidth = `${nextPct}%`;
+      setResizingLabel(`${nextPct}%`);
       setSelectedMeta(readFigureMeta(fig));
     };
 
@@ -1589,7 +2009,57 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      setResizingWidthPx(null);
+      setResizingLabel(null);
+      handleEditorInput();
+      setSelectedMeta(readFigureMeta(fig));
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Interactive outer-edge drag-to-resize handle for an entire 2/3/4-image row (25% - 100%)
+  const handleRowResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const fig = activeFigureEl;
+    const rowEl = fig?.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+    if (!fig || !rowEl || !editorRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    selectFigure(fig);
+
+    const startX = e.clientX;
+    const startWidth = rowEl.getBoundingClientRect().width;
+    const editorWidth = Math.max(240, editorRef.current.clientWidth);
+    const rowAlign = (rowEl.getAttribute('data-align') || 'center') as ImageAlignMode;
+    const startPct = Math.max(25, Math.min(100, Math.round((startWidth / editorWidth) * 100)));
+    setResizingLabel(`Row ${startPct}%`);
+
+    const onMove = (moveEv: PointerEvent) => {
+      const rawDelta =
+        rowAlign === 'right'
+          ? startX - moveEv.clientX
+          : rowAlign === 'center'
+            ? (moveEv.clientX - startX) * 2
+            : moveEv.clientX - startX;
+      const maxPct = rowAlign === 'center' ? 100 : 85;
+      const nextWidthPx = startWidth + rawDelta;
+      const nextPct = Math.max(25, Math.min(maxPct, Math.round((nextWidthPx / editorWidth) * 100)));
+      rowEl.setAttribute('data-size', 'custom');
+      rowEl.setAttribute('data-pct', String(nextPct));
+      rowEl.style.width = `${nextPct}%`;
+      rowEl.style.maxWidth = `${nextPct}%`;
+      setResizingLabel(`Row ${nextPct}%`);
+      setSelectedMeta(readFigureMeta(fig));
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizingLabel(null);
       handleEditorInput();
       setSelectedMeta(readFigureMeta(fig));
     };
@@ -2046,43 +2516,85 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 className="w-full py-2.5 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Choose from Device (JPG, PNG, WEBP)</span>
+                <span>Choose 1–4+ Photos from Device</span>
               </button>
 
               <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Tip: Drop multiple images together or onto an existing photo to place them side-by-side.
+                Select or drop 2, 3, or 4 images together to arrange them side-by-side in a row.
               </div>
 
               <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
                 <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
                   <span>Reuse from Vault ({reusableVaultImages.length})</span>
+                  {reusableVaultImages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsVaultMultiSelect((prev) => !prev);
+                        setSelectedVaultAttIds([]);
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                        isVaultMultiSelect
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {isVaultMultiSelect ? 'Multi-select On' : 'Select 2–4'}
+                    </button>
+                  )}
                 </div>
                 {reusableVaultImages.length === 0 ? (
                   <div className="py-4 px-3 rounded-lg bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-center text-[11px] text-[var(--text-muted)]">
                     No vault images yet — uploaded references appear here for instant reuse.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
-                    {reusableVaultImages.map((att) => {
-                      const { thumbUrl } = getCachedAttachmentUrls(att);
-                      return (
-                        <button
-                          key={att.id}
-                          type="button"
-                          onClick={() => void handleReuseVaultAttachment(att)}
-                          title={`Insert "${att.name}"`}
-                          className="group relative aspect-square rounded-md overflow-hidden border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-inset)] cursor-pointer transition-all"
-                        >
-                          <img
-                            src={thumbUrl}
-                            alt={att.name}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <>
+                    <div className="grid grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                      {reusableVaultImages.map((att) => {
+                        const { thumbUrl } = getCachedAttachmentUrls(att);
+                        const orderIdx = selectedVaultAttIds.indexOf(att.id);
+                        const isPicked = orderIdx >= 0;
+                        return (
+                          <button
+                            key={att.id}
+                            type="button"
+                            onClick={() => void handleReuseVaultAttachment(att)}
+                            title={isVaultMultiSelect ? `Toggle "${att.name}"` : `Insert "${att.name}"`}
+                            className={`group relative aspect-square rounded-md overflow-hidden border bg-[var(--bg-inset)] cursor-pointer transition-all ${
+                              isPicked
+                                ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+                                : 'border-[var(--border-hairline)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            <img
+                              src={thumbUrl}
+                              alt={att.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            {isVaultMultiSelect && isPicked && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[10px] font-bold flex items-center justify-center shadow">
+                                {orderIdx + 1}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {isVaultMultiSelect && selectedVaultAttIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleInsertSelectedVaultImages()}
+                        className="w-full py-2 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        {isAddingBesideMode
+                          ? `Add ${selectedVaultAttIds.length} Beside`
+                          : selectedVaultAttIds.length >= 2
+                            ? `Insert ${selectedVaultAttIds.length} Side-by-Side`
+                            : 'Insert Selected Image'}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -2401,288 +2913,475 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             className="ink-editor-content min-h-[420px] text-[var(--text-primary)] pb-12 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--text-placeholder)]"
           />
 
-          {/* Contextual Image Toolbar & Interactive Resize Handle (Rendered ONLY on Hover/Select) */}
-          {activeMeta && activeFigureEl && (
-            <>
-              <div
-                data-image-toolbar="true"
-                style={{
-                  top: `${Math.max(4, activeMeta.rect.top - 42)}px`,
-                  left: `${Math.max(
-                    0,
-                    Math.min(
-                      (canvasContainerRef.current?.clientWidth || 720) - 480,
-                      activeMeta.rect.left
-                    )
-                  )}px`,
-                }}
-                onMouseDown={(e) => e.preventDefault()}
-                className="no-print absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px] flex-wrap max-w-full"
-              >
-                {/* Width Presets: Row Width (50/75/100%) when in a row, or 25/50/75/100% for standalone */}
-                {(activeMeta.inRow ? (['50', '75', '100'] as const) : (['25', '50', '75', '100'] as const)).map((sz) => {
-                  const currentSize = activeMeta.inRow ? activeMeta.rowSize : activeMeta.size;
-                  const isActive =
-                    currentSize === sz ||
-                    (sz === '25' && currentSize === 'small') ||
-                    (sz === '75' && currentSize === 'large');
-                  return (
+          {/* Contextual Image Toolbar & Interactive Resize Handles (Rendered ONLY on Hover/Select) */}
+          {activeMeta && activeFigureEl && (() => {
+            const containerWidth = canvasContainerRef.current?.clientWidth || 720;
+            const toolbarLeft = Math.max(
+              0,
+              Math.min(containerWidth - Math.min(containerWidth, 540), activeMeta.rect.left)
+            );
+            const placeBelow = activeMeta.rect.top < 110;
+            const isSelected = selectedFigureRef.current === activeFigureEl;
+            const hideToolbarForTopCaption = isSelected && isEditingCaption && placeBelow;
+
+            return (
+              <>
+                {!hideToolbarForTopCaption && (
+                <div
+                  data-image-toolbar="true"
+                  style={{
+                    top: placeBelow
+                      ? `${activeMeta.rect.bottom + 8}px`
+                      : `${activeMeta.rect.top - 8}px`,
+                    left: `${toolbarLeft}px`,
+                    transform: placeBelow ? 'none' : 'translateY(-100%)',
+                    maxWidth: `${containerWidth}px`,
+                  }}
+                  onMouseDown={(e) => {
+                    if ((e.target as HTMLElement).tagName !== 'INPUT') {
+                      e.preventDefault();
+                    }
+                  }}
+                  className="no-print absolute z-30 flex flex-col gap-1.5 px-2 py-1.5 rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px]"
+                >
+                  {/* Primary Action Row */}
+                  <div className="flex items-center gap-0.5 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono-tabular font-semibold mr-0.5">
+                      {activeMeta.inRow
+                        ? `${activeMeta.photoPct}% · Row ${activeMeta.rowPct}%`
+                        : `${activeMeta.photoPct}%`}
+                    </span>
+
+                    <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                    {/* Fit / Crop */}
                     <button
-                      key={sz}
                       type="button"
-                      onClick={() => handleSetImageSize(sz)}
-                      title={activeMeta.inRow ? `Row width ${sz}%` : `Width ${sz}%`}
-                      className={`px-1.5 py-1 rounded font-semibold transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                      onClick={() => handleSetImageFit('fit')}
+                      title="Fit (Preserve Full Aspect)"
+                      className={`p-1 rounded transition-colors cursor-pointer ${
+                        activeMeta.fit === 'fit'
+                          ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      {sz}%
+                      <Maximize className="w-3.5 h-3.5" />
                     </button>
-                  );
-                })}
-
-                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
-
-                {/* Fit / Crop */}
-                <button
-                  type="button"
-                  onClick={() => handleSetImageFit('fit')}
-                  title="Fit (Preserve Full Aspect)"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    activeMeta.fit === 'fit'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Maximize className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetImageFit('crop')}
-                  title="Crop (16:10 Frame)"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    activeMeta.fit === 'crop'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Crop className="w-3.5 h-3.5" />
-                </button>
-
-                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
-
-                {/* Alignment & Float Wrap (applies to row when inRow) */}
-                {(() => {
-                  const effectiveAlign = activeMeta.inRow ? activeMeta.rowAlign : activeMeta.align;
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleSetImageAlign('left')}
-                        title={
-                          activeMeta.inRow
-                            ? 'Float Row Left (Text wraps right)'
-                            : 'Float Left (Text wraps right)'
-                        }
-                        className={`p-1 rounded transition-colors cursor-pointer ${
-                          effectiveAlign === 'left'
-                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <AlignLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSetImageAlign('center')}
-                        title={
-                          activeMeta.inRow
-                            ? 'Center Row (No wrap)'
-                            : 'Center (No wrap)'
-                        }
-                        className={`p-1 rounded transition-colors cursor-pointer ${
-                          effectiveAlign === 'center'
-                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <AlignCenter className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSetImageAlign('right')}
-                        title={
-                          activeMeta.inRow
-                            ? 'Float Row Right (Text wraps left)'
-                            : 'Float Right (Text wraps left)'
-                        }
-                        className={`p-1 rounded transition-colors cursor-pointer ${
-                          effectiveAlign === 'right'
-                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <AlignRight className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  );
-                })()}
-
-                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
-
-                {/* Side-by-Side Row Controls */}
-                <button
-                  type="button"
-                  onClick={handleTriggerAddBeside}
-                  title="Add photo side-by-side beside this image"
-                  className="px-1.5 py-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors inline-flex items-center gap-0.5 cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  <Columns2 className="w-3.5 h-3.5" />
-                </button>
-
-                {activeMeta.canJoinAdjacent && (
-                  <button
-                    type="button"
-                    onClick={handleJoinWithAdjacentImage}
-                    title="Join adjacent image into side-by-side row"
-                    className="px-1.5 py-1 rounded text-[var(--accent-text)] bg-[var(--bg-elevated)] hover:brightness-110 transition-colors inline-flex items-center gap-1 font-medium cursor-pointer"
-                  >
-                    <Columns2 className="w-3 h-3" />
-                    <span>Join</span>
-                  </button>
-                )}
-
-                {activeMeta.inRow && (
-                  <>
                     <button
                       type="button"
-                      disabled={activeMeta.rowIndex <= 0}
-                      onClick={() => handleMoveFigureInRow(-1)}
-                      title="Move photo left in row"
-                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                      onClick={() => handleSetImageFit('crop')}
+                      title="Crop (Uniform 16:10 Frame)"
+                      className={`p-1 rounded transition-colors cursor-pointer ${
+                        activeMeta.fit === 'crop'
+                          ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
                     >
-                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <Crop className="w-3.5 h-3.5" />
                     </button>
+                    {activeMeta.inRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetRowFitAll(activeMeta.fit === 'crop' ? 'fit' : 'crop')}
+                        title="Match Crop / Fit across all photos in row"
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                      >
+                        Match All
+                      </button>
+                    )}
+
+                    <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                    {/* Alignment & Float Wrap */}
+                    {(() => {
+                      const effectiveAlign = activeMeta.inRow ? activeMeta.rowAlign : activeMeta.align;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleSetImageAlign('left')}
+                            title={
+                              activeMeta.inRow
+                                ? 'Float Row Left (Text wraps right)'
+                                : 'Float Left (Text wraps right)'
+                            }
+                            className={`p-1 rounded transition-colors cursor-pointer ${
+                              effectiveAlign === 'left'
+                                ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <AlignLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetImageAlign('center')}
+                            title={
+                              activeMeta.inRow
+                                ? 'Center Row (No wrap)'
+                                : 'Center (No wrap)'
+                            }
+                            className={`p-1 rounded transition-colors cursor-pointer ${
+                              effectiveAlign === 'center'
+                                ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <AlignCenter className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetImageAlign('right')}
+                            title={
+                              activeMeta.inRow
+                                ? 'Float Row Right (Text wraps left)'
+                                : 'Float Right (Text wraps left)'
+                            }
+                            className={`p-1 rounded transition-colors cursor-pointer ${
+                              effectiveAlign === 'right'
+                                ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <AlignRight className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      );
+                    })()}
+
+                    <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                    {/* Side-by-Side Row Controls */}
                     <button
                       type="button"
-                      disabled={activeMeta.rowIndex >= activeMeta.rowCount - 1}
-                      onClick={() => handleMoveFigureInRow(1)}
-                      title="Move photo right in row"
-                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                      onClick={handleTriggerAddBeside}
+                      title="Add 2nd, 3rd, or 4th photo side-by-side"
+                      className="px-1.5 py-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors inline-flex items-center gap-0.5 cursor-pointer"
                     >
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      <Plus className="w-3 h-3" />
+                      <Columns2 className="w-3.5 h-3.5" />
                     </button>
+
+                    {activeMeta.canJoinAdjacent && (
+                      <button
+                        type="button"
+                        onClick={handleJoinWithAdjacentImage}
+                        title="Join adjacent image into this side-by-side row"
+                        className="px-1.5 py-1 rounded text-[var(--accent-text)] bg-[var(--bg-elevated)] hover:brightness-110 transition-colors inline-flex items-center gap-1 font-medium cursor-pointer"
+                      >
+                        <Columns2 className="w-3 h-3" />
+                        <span>Join</span>
+                      </button>
+                    )}
+
+                    {activeMeta.inRow && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={activeMeta.rowIndex <= 0}
+                          onClick={() => handleMoveFigureInRow(-1)}
+                          title="Move photo left in row"
+                          className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeMeta.rowIndex >= activeMeta.rowCount - 1}
+                          onClick={() => handleMoveFigureInRow(1)}
+                          title="Move photo right in row"
+                          className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleUngroupRow}
+                          title="Ungroup row into vertical images"
+                          className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                    {/* Add / Edit Caption */}
                     <button
                       type="button"
-                      onClick={handleUngroupRow}
-                      title="Ungroup row into vertical images"
+                      onClick={() => {
+                        selectFigure(activeFigureEl);
+                        setIsEditingCaption((prev) => !prev);
+                      }}
+                      title="Add / Edit Caption"
+                      className={`p-1 rounded transition-colors cursor-pointer ${
+                        isEditingCaption || activeMeta.caption
+                          ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <MessageSquareText className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Copy Image */}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyActiveImage()}
+                      title="Copy Image to Clipboard"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    >
+                      {copiedAttId === activeMeta.attId ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {/* Fullscreen Viewer */}
+                    <button
+                      type="button"
+                      onClick={() => openViewerForFigure(activeFigureEl)}
+                      title="Open Fullscreen Viewer"
                       className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
                     >
-                      <Unlink className="w-3.5 h-3.5" />
+                      <Expand className="w-3.5 h-3.5" />
                     </button>
-                  </>
+
+                    {/* Replace Image */}
+                    <button
+                      type="button"
+                      onClick={handleTriggerReplaceImage}
+                      title="Replace Image"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Remove Image */}
+                    <button
+                      type="button"
+                      onClick={handleRemoveActiveImage}
+                      title="Remove Image"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Flexible Size & Row Adjustment Strip (Smooth sliders + fine steppers when selected) */}
+                  {isSelected && (
+                    <div className="pt-1 border-t border-[var(--border-hairline)] flex items-center gap-2.5 flex-wrap">
+                      {activeMeta.inRow ? (
+                        <>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                              Photo
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct - 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Decrease this photo's share"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="range"
+                              min={12}
+                              max={Math.max(20, 100 - 12 * (activeMeta.rowCount - 1))}
+                              value={activeMeta.photoPct}
+                              onChange={(e) => handleSetPhotoPct(Number(e.target.value))}
+                              className="w-20 sm:w-24 accent-[var(--accent)] cursor-pointer"
+                              aria-label="Adjust this photo share in row"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct + 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Increase this photo's share"
+                            >
+                              +
+                            </button>
+                            <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
+                              {activeMeta.photoPct}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleEqualizeRow}
+                              title="Reset all photos in row to equal width"
+                              className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[10px] font-medium text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              Equal
+                            </button>
+                          </div>
+
+                          <div className="w-px h-4 bg-[var(--border-strong)]" />
+
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                              Row
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSetRowPct(activeMeta.rowPct - 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Decrease row width"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="range"
+                              min={25}
+                              max={100}
+                              value={activeMeta.rowPct}
+                              onChange={(e) => handleSetRowPct(Number(e.target.value))}
+                              className="w-20 sm:w-24 accent-[var(--accent)] cursor-pointer"
+                              aria-label="Adjust entire row width"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetRowPct(activeMeta.rowPct + 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Increase row width"
+                            >
+                              +
+                            </button>
+                            <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
+                              {activeMeta.rowPct}%
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleCycleRowGap}
+                            title="Cycle spacing between side-by-side photos"
+                            className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
+                          >
+                            Gap: {activeMeta.rowGap === 'compact' ? 'Tight' : activeMeta.rowGap === 'wide' ? 'Wide' : 'Normal'}
+                          </button>
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                              Size
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct - 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Decrease width"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="range"
+                              min={15}
+                              max={100}
+                              value={activeMeta.photoPct}
+                              onChange={(e) => handleSetPhotoPct(Number(e.target.value))}
+                              className="w-24 sm:w-32 accent-[var(--accent)] cursor-pointer"
+                              aria-label="Adjust image width"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct + 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Increase width"
+                            >
+                              +
+                            </button>
+                            <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
+                              {activeMeta.photoPct}%
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-0.5">
+                            {(['25', '33', '50', '75', '100'] as const).map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => handleSetImageSize(sz)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                                  activeMeta.photoPct === Number(sz) || activeMeta.size === sz
+                                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                                }`}
+                              >
+                                {sz}%
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
                 )}
 
-                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
-
-                {/* Add / Edit Caption */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectFigure(activeFigureEl);
-                    setIsEditingCaption((prev) => !prev);
-                  }}
-                  title="Add / Edit Caption"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    isEditingCaption || activeMeta.caption
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <MessageSquareText className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Copy Image */}
-                <button
-                  type="button"
-                  onClick={() => void handleCopyActiveImage()}
-                  title="Copy Image to Clipboard"
-                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                >
-                  {copiedAttId === activeMeta.attId ? (
-                    <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {/* Fullscreen Viewer */}
-                <button
-                  type="button"
-                  onClick={() => openViewerForFigure(activeFigureEl)}
-                  title="Open Fullscreen Viewer"
-                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                >
-                  <Expand className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Replace Image */}
-                <button
-                  type="button"
-                  onClick={handleTriggerReplaceImage}
-                  title="Replace Image"
-                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Remove Image */}
-                <button
-                  type="button"
-                  onClick={handleRemoveActiveImage}
-                  title="Remove Image"
-                  className="p-1 rounded text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Interactive Inner-Edge Drag-to-Resize Handle */}
-              <div
-                data-image-toolbar="true"
-                onPointerDown={handleResizePointerDown}
-                title={activeMeta.inRow ? 'Drag to adjust column ratio' : 'Drag to resize image'}
-                style={{
-                  top: `${activeMeta.rect.top + Math.max(12, activeMeta.rect.height / 2 - 22)}px`,
-                  left: `${
-                    !activeMeta.inRow && activeMeta.align === 'right'
-                      ? activeMeta.rect.left - 7
-                      : activeMeta.rect.left + activeMeta.rect.width - 7
-                  }px`,
-                }}
-                className="no-print touch-none absolute z-30 w-3.5 h-11 rounded-full bg-[var(--accent)] border-2 border-[var(--bg-surface)] shadow-md cursor-ew-resize flex items-center justify-center hover:scale-110 transition-transform"
-              />
-
-              {resizingWidthPx !== null && (
+                {/* Interactive Photo-Edge / Column-Divider Resize Handle */}
                 <div
+                  data-image-toolbar="true"
+                  onPointerDown={handleResizePointerDown}
+                  title={
+                    activeMeta.inRow
+                      ? 'Drag divider to adjust column ratio'
+                      : 'Drag to resize image'
+                  }
                   style={{
-                    top: `${activeMeta.rect.top + 8}px`,
+                    top: `${activeMeta.rect.top + Math.max(12, activeMeta.rect.height / 2 - 22)}px`,
                     left: `${
-                      activeMeta.align === 'right'
-                        ? activeMeta.rect.left + 10
-                        : activeMeta.rect.left + activeMeta.rect.width - 64
+                      activeMeta.inRow
+                        ? activeMeta.rowIndex === activeMeta.rowCount - 1
+                          ? activeMeta.rect.left - 7
+                          : activeMeta.rect.left + activeMeta.rect.width - 7
+                        : activeMeta.align === 'right'
+                          ? activeMeta.rect.left - 7
+                          : activeMeta.rect.left + activeMeta.rect.width - 7
                     }px`,
                   }}
-                  className="no-print absolute z-30 px-2 py-0.5 rounded bg-black/80 text-white text-[10px] font-mono-tabular pointer-events-none"
-                >
-                  {resizingWidthPx}px
-                </div>
-              )}
-            </>
-          )}
+                  className="no-print touch-none absolute z-30 w-3.5 h-11 rounded-full bg-[var(--accent)] border-2 border-[var(--bg-surface)] shadow-md cursor-ew-resize flex items-center justify-center hover:scale-110 transition-transform"
+                />
+
+                {/* Interactive Row Outer-Edge Resize Handle (when inside 2/3/4-image row) */}
+                {activeMeta.inRow && activeMeta.rowRect && (
+                  <div
+                    data-image-toolbar="true"
+                    onPointerDown={handleRowResizePointerDown}
+                    title="Drag outer edge to resize whole row width"
+                    style={{
+                      top: `${
+                        activeMeta.rowRect.top +
+                        Math.max(12, activeMeta.rowRect.height / 2 - 24)
+                      }px`,
+                      left: `${
+                        activeMeta.rowAlign === 'right'
+                          ? activeMeta.rowRect.left - 8
+                          : activeMeta.rowRect.left + activeMeta.rowRect.width - 8
+                      }px`,
+                    }}
+                    className="no-print touch-none absolute z-30 w-4 h-12 rounded-full bg-[var(--text-heading)] border-2 border-[var(--accent)] shadow-md cursor-ew-resize flex items-center justify-center hover:scale-110 transition-transform"
+                  />
+                )}
+
+                {resizingLabel && (
+                  <div
+                    style={{
+                      top: `${activeMeta.rect.top + 8}px`,
+                      left: `${
+                        activeMeta.align === 'right'
+                          ? activeMeta.rect.left + 10
+                          : activeMeta.rect.left + Math.max(8, activeMeta.rect.width - 72)
+                      }px`,
+                    }}
+                    className="no-print absolute z-30 px-2 py-0.5 rounded bg-black/80 text-white text-[10px] font-mono-tabular pointer-events-none"
+                  >
+                    {resizingLabel}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {/* Independent Inline Caption Editor Bar */}
           {selectedMeta && isEditingCaption && (() => {

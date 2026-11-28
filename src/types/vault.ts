@@ -68,7 +68,9 @@ export type ImageDisplaySize =
   | 'large'
   | 'custom'
   | '25'
+  | '33'
   | '50'
+  | '66'
   | '75'
   | '100';
 export type ImageFitMode = 'fit' | 'crop';

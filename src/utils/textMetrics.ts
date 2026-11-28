@@ -158,12 +158,16 @@ export function sanitizeEditorHtml(html: string): string {
     'large',
     'custom',
     '25',
+    '33',
     '50',
+    '66',
     '75',
     '100',
   ]);
   const validFits = new Set(['fit', 'crop']);
   const validAligns = new Set(['left', 'center', 'right']);
+  const validRowSizes = new Set(['25', '33', '50', '66', '75', '100', 'custom']);
+  const validGaps = new Set(['compact', 'normal', 'wide']);
 
   const walk = (node: Node) => {
     const children = Array.from(node.childNodes);
@@ -195,8 +199,13 @@ export function sanitizeEditorHtml(html: string): string {
           const align = validAligns.has(rawAlign) ? rawAlign : 'center';
           const rawWidth = Number(el.getAttribute('data-width'));
           const widthVal =
-            Number.isFinite(rawWidth) && rawWidth >= 100 && rawWidth <= 1200
+            Number.isFinite(rawWidth) && rawWidth >= 50 && rawWidth <= 1200
               ? String(Math.round(rawWidth))
+              : '';
+          const rawPct = Number(el.getAttribute('data-pct'));
+          const pctVal =
+            Number.isFinite(rawPct) && rawPct >= 10 && rawPct <= 100
+              ? String(Math.round(rawPct))
               : '';
 
           for (const attr of Array.from(el.attributes)) {
@@ -209,6 +218,9 @@ export function sanitizeEditorHtml(html: string): string {
           el.setAttribute('data-align', align);
           if (widthVal) {
             el.setAttribute('data-width', widthVal);
+          }
+          if (pctVal) {
+            el.setAttribute('data-pct', pctVal);
           }
           el.setAttribute('contenteditable', 'false');
           walk(el);
@@ -276,7 +288,14 @@ export function sanitizeEditorHtml(html: string): string {
           const rawRowAlign = el.getAttribute('data-align') || 'center';
           const rowAlign = validAligns.has(rawRowAlign) ? rawRowAlign : 'center';
           const rawRowSize = el.getAttribute('data-size') || '100';
-          const rowSize = new Set(['50', '75', '100']).has(rawRowSize) ? rawRowSize : '100';
+          const rowSize = validRowSizes.has(rawRowSize) ? rawRowSize : '100';
+          const rawRowPct = Number(el.getAttribute('data-pct'));
+          const rowPctVal =
+            Number.isFinite(rawRowPct) && rawRowPct >= 25 && rawRowPct <= 100
+              ? String(Math.round(rawRowPct))
+              : '';
+          const rawGap = el.getAttribute('data-gap') || 'normal';
+          const rowGap = validGaps.has(rawGap) ? rawGap : 'normal';
           for (const attr of Array.from(el.attributes)) {
             el.removeAttribute(attr.name);
           }
@@ -284,6 +303,11 @@ export function sanitizeEditorHtml(html: string): string {
           el.setAttribute('data-layout', 'row');
           el.setAttribute('data-align', rowAlign);
           el.setAttribute('data-size', rowSize);
+          el.setAttribute('data-gap', rowGap);
+          el.setAttribute('data-count', String(figures.length));
+          if (rowPctVal) {
+            el.setAttribute('data-pct', rowPctVal);
+          }
           el.setAttribute('contenteditable', 'false');
           continue;
         }
