@@ -1,0 +1,518 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidCollection(val) {
+      return val in ['stories', 'poetry', 'ideas', 'journal'];
+    }
+
+    function isValidTheme(val) {
+      return val in ['dark', 'light'];
+    }
+
+    function isValidCoverPalette(val) {
+      return val in ['gold', 'crimson', 'emerald', 'slate'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoUrl',
+          'theme',
+          'preferences',
+          'stats',
+          'lastSyncAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoUrl',
+          'theme',
+          'preferences',
+          'stats',
+          'lastSyncAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() <= 320 &&
+        data.displayName is string &&
+        data.displayName.size() <= 200 &&
+        data.photoUrl is string &&
+        data.photoUrl.size() <= 1000 &&
+        isValidTheme(data.theme) &&
+        data.preferences is map &&
+        data.preferences.keys().hasAll(['fontSize', 'lineHeight', 'editorFont', 'autoLockMinutes']) &&
+        data.preferences.keys().hasOnly(['fontSize', 'lineHeight', 'editorFont', 'autoLockMinutes']) &&
+        data.preferences.fontSize is number &&
+        data.preferences.fontSize >= 10 &&
+        data.preferences.fontSize <= 40 &&
+        data.preferences.lineHeight is number &&
+        data.preferences.lineHeight >= 1 &&
+        data.preferences.lineHeight <= 3 &&
+        data.preferences.editorFont in ['sans', 'serif'] &&
+        data.preferences.autoLockMinutes is number &&
+        data.preferences.autoLockMinutes >= 0 &&
+        data.preferences.autoLockMinutes <= 1440 &&
+        data.stats is map &&
+        data.stats.keys().hasAll(['streakDays', 'lastWriteDate', 'dailyWords']) &&
+        data.stats.keys().hasOnly(['streakDays', 'lastWriteDate', 'dailyWords']) &&
+        data.stats.streakDays is number &&
+        data.stats.streakDays >= 0 &&
+        data.stats.streakDays <= 100000 &&
+        data.stats.lastWriteDate is string &&
+        data.stats.lastWriteDate.size() <= 32 &&
+        data.stats.dailyWords is map &&
+        data.stats.dailyWords.size() <= 3660 &&
+        data.lastSyncAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data, userId, folderId) {
+      return data.keys().hasAll([
+          'userUid',
+          'clientId',
+          'name',
+          'parentId',
+          'collection',
+          'isPrivate',
+          'deleted',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid',
+          'clientId',
+          'name',
+          'parentId',
+          'collection',
+          'isPrivate',
+          'deleted',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userUid == userId &&
+        isValidId(data.userUid) &&
+        data.clientId == folderId &&
+        isValidId(data.clientId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 200 &&
+        (data.parentId == null || (data.parentId is string && data.parentId.size() <= 128)) &&
+        isValidCollection(data.collection) &&
+        data.isPrivate is bool &&
+        data.deleted is bool &&
+        data.clientCreatedAt is string &&
+        data.clientCreatedAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoryProject(data, userId, storyId) {
+      return data.keys().hasAll([
+          'userUid',
+          'clientId',
+          'title',
+          'subtitle',
+          'seriesName',
+          'author',
+          'genre',
+          'synopsis',
+          'coverPalette',
+          'coverImage',
+          'plotBeats',
+          'characters',
+          'locations',
+          'timelineEvents',
+          'dialogues',
+          'worldRules',
+          'deleted',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid',
+          'clientId',
+          'title',
+          'subtitle',
+          'seriesName',
+          'author',
+          'genre',
+          'synopsis',
+          'coverPalette',
+          'coverImage',
+          'plotBeats',
+          'characters',
+          'locations',
+          'timelineEvents',
+          'dialogues',
+          'worldRules',
+          'deleted',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userUid == userId &&
+        isValidId(data.userUid) &&
+        data.clientId == storyId &&
+        isValidId(data.clientId) &&
+        data.title is string &&
+        data.title.size() <= 300 &&
+        data.subtitle is string &&
+        data.subtitle.size() <= 500 &&
+        data.seriesName is string &&
+        data.seriesName.size() <= 300 &&
+        data.author is string &&
+        data.author.size() <= 200 &&
+        data.genre is string &&
+        data.genre.size() <= 120 &&
+        data.synopsis is string &&
+        data.synopsis.size() <= 50000 &&
+        isValidCoverPalette(data.coverPalette) &&
+        (data.coverImage == null || (data.coverImage is string && data.coverImage.size() <= 350000)) &&
+        data.plotBeats is list &&
+        data.plotBeats.size() <= 200 &&
+        (data.plotBeats.size() == 0 || data.plotBeats[0] is map) &&
+        data.characters is list &&
+        data.characters.size() <= 200 &&
+        (data.characters.size() == 0 || data.characters[0] is map) &&
+        data.locations is list &&
+        data.locations.size() <= 200 &&
+        (data.locations.size() == 0 || data.locations[0] is map) &&
+        data.timelineEvents is list &&
+        data.timelineEvents.size() <= 200 &&
+        (data.timelineEvents.size() == 0 || data.timelineEvents[0] is map) &&
+        data.dialogues is list &&
+        data.dialogues.size() <= 500 &&
+        (data.dialogues.size() == 0 || data.dialogues[0] is map) &&
+        data.worldRules is list &&
+        data.worldRules.size() <= 200 &&
+        (data.worldRules.size() == 0 || data.worldRules[0] is map) &&
+        data.deleted is bool &&
+        data.clientUpdatedAt is string &&
+        data.clientUpdatedAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVaultDocument(data, userId, docId) {
+      return data.keys().hasAll([
+          'userUid',
+          'clientId',
+          'title',
+          'subtitle',
+          'content',
+          'collection',
+          'folderId',
+          'storyProjectId',
+          'chapterNumber',
+          'tags',
+          'isPinned',
+          'isFavorite',
+          'isPrivate',
+          'properties',
+          'wordCount',
+          'charCount',
+          'deleted',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid',
+          'clientId',
+          'title',
+          'subtitle',
+          'content',
+          'collection',
+          'folderId',
+          'storyProjectId',
+          'chapterNumber',
+          'tags',
+          'isPinned',
+          'isFavorite',
+          'isPrivate',
+          'properties',
+          'wordCount',
+          'charCount',
+          'deleted',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userUid == userId &&
+        isValidId(data.userUid) &&
+        data.clientId == docId &&
+        isValidId(data.clientId) &&
+        data.title is string &&
+        data.title.size() <= 500 &&
+        data.subtitle is string &&
+        data.subtitle.size() <= 500 &&
+        data.content is string &&
+        data.content.size() <= 850000 &&
+        isValidCollection(data.collection) &&
+        (data.folderId == null || (data.folderId is string && data.folderId.size() <= 128)) &&
+        (data.storyProjectId == null || (data.storyProjectId is string && data.storyProjectId.size() <= 128)) &&
+        (data.chapterNumber == null || (data.chapterNumber is number && data.chapterNumber >= 0 && data.chapterNumber <= 100000)) &&
+        data.tags is list &&
+        data.tags.size() <= 50 &&
+        (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.isPinned is bool &&
+        data.isFavorite is bool &&
+        data.isPrivate is bool &&
+        data.properties is list &&
+        data.properties.size() <= 50 &&
+        (data.properties.size() == 0 || data.properties[0] is map) &&
+        data.wordCount is number &&
+        data.wordCount >= 0 &&
+        data.wordCount <= 5000000 &&
+        data.charCount is number &&
+        data.charCount >= 0 &&
+        data.charCount <= 20000000 &&
+        data.deleted is bool &&
+        data.clientCreatedAt is string &&
+        data.clientCreatedAt.size() <= 64 &&
+        data.clientUpdatedAt is string &&
+        data.clientUpdatedAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSession(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'userUid',
+          'sessionId',
+          'deviceLabel',
+          'userAgent',
+          'revoked',
+          'createdAt',
+          'lastActiveAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid',
+          'sessionId',
+          'deviceLabel',
+          'userAgent',
+          'revoked',
+          'createdAt',
+          'lastActiveAt'
+        ]) &&
+        data.userUid == userId &&
+        isValidId(data.userUid) &&
+        data.sessionId == sessionId &&
+        isValidId(data.sessionId) &&
+        data.deviceLabel is string &&
+        data.deviceLabel.size() >= 1 &&
+        data.deviceLabel.size() <= 120 &&
+        data.userAgent is string &&
+        data.userAgent.size() <= 500 &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt is timestamp;
+    }
+
+    match /users/{userId}/private/{profileDocId} {
+      allow get: if isOwner(userId) && profileDocId == 'profile';
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create: if isOwner(userId) &&
+        profileDocId == 'profile' &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSyncAt == request.time;
+      allow update: if isOwner(userId) &&
+        profileDocId == 'profile' &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSyncAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'displayName',
+          'photoUrl',
+          'theme',
+          'preferences',
+          'stats',
+          'lastSyncAt',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/folders/{folderId} {
+      allow get: if isOwner(userId) && isValidId(folderId);
+      allow list: if isOwner(userId) && resource.data.userUid == userId;
+      allow create: if isOwner(userId) &&
+        isValidId(folderId) &&
+        isValidFolder(incoming(), userId, folderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(folderId) &&
+        isValidFolder(incoming(), userId, folderId) &&
+        incoming().userUid == existing().userUid &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'parentId',
+            'collection',
+            'isPrivate',
+            'deleted',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPrivate', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(folderId);
+    }
+
+    match /users/{userId}/stories/{storyId} {
+      allow get: if isOwner(userId) && isValidId(storyId);
+      allow list: if isOwner(userId) && resource.data.userUid == userId;
+      allow create: if isOwner(userId) &&
+        isValidId(storyId) &&
+        isValidStoryProject(incoming(), userId, storyId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(storyId) &&
+        isValidStoryProject(incoming(), userId, storyId) &&
+        incoming().userUid == existing().userUid &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'subtitle',
+            'seriesName',
+            'author',
+            'genre',
+            'synopsis',
+            'coverPalette',
+            'coverImage',
+            'plotBeats',
+            'characters',
+            'locations',
+            'timelineEvents',
+            'dialogues',
+            'worldRules',
+            'deleted',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'clientUpdatedAt', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(storyId);
+    }
+
+    match /users/{userId}/documents/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId) && resource.data.userUid == userId;
+      allow create: if isOwner(userId) &&
+        isValidId(docId) &&
+        isValidVaultDocument(incoming(), userId, docId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(docId) &&
+        isValidVaultDocument(incoming(), userId, docId) &&
+        incoming().userUid == existing().userUid &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'subtitle',
+            'content',
+            'collection',
+            'folderId',
+            'storyProjectId',
+            'chapterNumber',
+            'tags',
+            'isPinned',
+            'isFavorite',
+            'isPrivate',
+            'properties',
+            'wordCount',
+            'charCount',
+            'deleted',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'clientUpdatedAt', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow get: if isOwner(userId) && isValidId(sessionId);
+      allow list: if isOwner(userId) && resource.data.userUid == userId;
+      allow create: if isOwner(userId) &&
+        isValidId(sessionId) &&
+        isValidDeviceSession(incoming(), userId, sessionId) &&
+        incoming().createdAt == request.time &&
+        incoming().lastActiveAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(sessionId) &&
+        isValidDeviceSession(incoming(), userId, sessionId) &&
+        incoming().userUid == existing().userUid &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().lastActiveAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceLabel',
+            'userAgent',
+            'revoked',
+            'lastActiveAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'lastActiveAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+  }
+}

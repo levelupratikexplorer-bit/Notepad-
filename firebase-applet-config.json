@@ -3,6 +3,7 @@
   "appId": "1:166370479023:web:e49767f92bf6f1f363bd5a",
   "apiKey": "AIzaSyAyTA4J8MEQU_OgkzWpdn3MqnxodH54oKA",
   "authDomain": "tidy-idiom-n7854.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-inkvault-af43d1a7-cf30-44cf-94b6-799ef87907aa",
   "storageBucket": "tidy-idiom-n7854.firebasestorage.app",
   "messagingSenderId": "166370479023",
   "measurementId": "",

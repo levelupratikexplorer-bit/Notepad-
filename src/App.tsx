@@ -56,6 +56,7 @@ import {
   BackendUnavailableError,
   clearOfflineQueue,
   fetchAccountProfile,
+  formatSyncErrorForUi,
   getSavedTheme,
   hasMigratedUid,
   hasPendingQueueItems,
@@ -68,6 +69,7 @@ import {
   revokeSession,
   saveOfflineQueue,
   SessionRevokedError,
+  subscribeToCloudVault,
   type OfflineSyncQueue,
 } from './utils/cloudSync';
 import {
@@ -414,10 +416,7 @@ export default function App() {
           await handleSessionRevoked();
         } else {
           console.error('Sync push failed:', err);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Cloud sync failed. Your edits are saved locally and will retry.';
+          const msg = formatSyncErrorForUi(err);
           setSyncError(msg);
           if (err instanceof BackendUnavailableError) {
             setNoticeBanner(msg);
@@ -580,10 +579,7 @@ export default function App() {
           await handleSessionRevoked();
         } else {
           console.error('Failed to hydrate cloud vault:', err);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Failed to connect to cloud vault.';
+          const msg = formatSyncErrorForUi(err);
           setSyncError(msg);
           setNoticeBanner(msg);
           setSyncStatus(navigator.onLine ? 'error' : 'offline');
@@ -602,19 +598,17 @@ export default function App() {
     pullAndHydrateCloud(firebaseUser);
   }, [firebaseUser, isLocked, pullAndHydrateCloud]);
 
-  // Periodic background cloud pull every 30s when idle so multi-device edits appear
+  // Real-time Google Keep-style Firestore subscription across all devices
   useEffect(() => {
-    if (!firebaseUser || isLocked || !isOnline || isMigrationOpen) return;
-    const interval = window.setInterval(async () => {
-      if (isSyncingRef.current) return;
-      const queue = loadOfflineQueue(firebaseUser.uid);
-      if (hasPendingQueueItems(queue)) {
-        await flushSyncQueue(firebaseUser);
-        return;
-      }
-      try {
-        const cloud = await pullCloudVault(firebaseUser);
+    if (!firebaseUser || isLocked || isMigrationOpen) return;
+
+    const unsubscribe = subscribeToCloudVault(firebaseUser, {
+      onCloudUpdate: (cloud) => {
+        if (hydratedUidRef.current !== firebaseUser.uid) return;
+        if (isSyncingRef.current) return;
         const q = loadOfflineQueue(firebaseUser.uid);
+        if (hasPendingQueueItems(q)) return;
+
         const { merged } = mergeCloudWithLocalUnsynced(
           cloud.vault,
           vaultDataRef.current,
@@ -627,15 +621,24 @@ export default function App() {
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
         );
-        setSyncStatus('synced');
-      } catch (err) {
-        if (err instanceof SessionRevokedError) {
-          await handleSessionRevoked();
+        setSyncStatus(navigator.onLine ? 'synced' : 'offline');
+      },
+      onSessionsUpdate: (updatedSessions, isCurrentRevoked) => {
+        if (isCurrentRevoked) {
+          void handleSessionRevoked();
+          return;
         }
-      }
-    }, 30000);
-    return () => window.clearInterval(interval);
-  }, [firebaseUser, isLocked, isOnline, isMigrationOpen, commitVaultData, flushSyncQueue, handleSessionRevoked]);
+        setSessions(updatedSessions);
+      },
+      onError: (err) => {
+        const msg = formatSyncErrorForUi(err);
+        setSyncError(msg);
+        setSyncStatus(navigator.onLine ? 'error' : 'offline');
+      },
+    });
+
+    return () => unsubscribe();
+  }, [firebaseUser, isLocked, isMigrationOpen, commitVaultData, handleSessionRevoked]);
 
   const lockVault = useCallback(() => {
     if (!securityMeta?.encryptionEnabled) {
@@ -1074,21 +1077,25 @@ export default function App() {
     if (!firebaseUser || !migrationVault) {
       throw new Error('No cloud user or local vault data available for migration.');
     }
-    const res = await migrateLocalToCloud(firebaseUser, migrationVault, theme);
-    markUidMigrated(firebaseUser.uid);
-    commitVaultData(res.vault);
-    setTheme(res.theme);
-    setSyncError(null);
-    setCloudProfile((prev) =>
-      prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
-    );
-    setSyncStatus('synced');
-    return {
-      migratedFolders: res.migratedFolders,
-      migratedStories: res.migratedStories,
-      migratedDocuments: res.migratedDocuments,
-      skippedDuplicates: res.skippedDuplicates,
-    };
+    try {
+      const res = await migrateLocalToCloud(firebaseUser, migrationVault, theme);
+      markUidMigrated(firebaseUser.uid);
+      commitVaultData(res.vault);
+      setTheme(res.theme);
+      setSyncError(null);
+      setCloudProfile((prev) =>
+        prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
+      );
+      setSyncStatus('synced');
+      return {
+        migratedFolders: res.migratedFolders,
+        migratedStories: res.migratedStories,
+        migratedDocuments: res.migratedDocuments,
+        skippedDuplicates: res.skippedDuplicates,
+      };
+    } catch (err) {
+      throw new Error(formatSyncErrorForUi(err));
+    }
   };
 
   const handleCompleteMigration = () => {
@@ -1103,8 +1110,12 @@ export default function App() {
       setMigrationVault(null);
       try {
         const cloud = await pullCloudVault(firebaseUser);
-        commitVaultData(cloud.vault);
-        setTheme(cloud.theme);
+        const cloudHasData =
+          cloud.vault.documents.length > 0 || cloud.vault.stories.length > 0;
+        if (cloudHasData) {
+          commitVaultData(cloud.vault);
+          setTheme(cloud.theme);
+        }
         setSyncError(null);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
@@ -1112,7 +1123,7 @@ export default function App() {
         setSyncStatus('synced');
       } catch (err) {
         console.error(err);
-        const msg = err instanceof Error ? err.message : 'Failed to load cloud vault.';
+        const msg = formatSyncErrorForUi(err);
         setSyncError(msg);
         setNoticeBanner(msg);
         setSyncStatus('error');
@@ -1616,11 +1627,10 @@ export default function App() {
                   hydratedUidRef.current = firebaseUser.uid;
                   setSyncStatus('synced');
                 } catch (err) {
-                  const msg =
-                    err instanceof Error ? err.message : 'Cloud sync failed.';
+                  const msg = formatSyncErrorForUi(err);
                   setSyncError(msg);
                   setSyncStatus(navigator.onLine ? 'error' : 'offline');
-                  throw err;
+                  throw new Error(msg);
                 }
               }}
               onOpenMigration={() => {

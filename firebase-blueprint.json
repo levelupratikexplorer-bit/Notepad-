@@ -1,0 +1,421 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, theme, editor preferences, and writing statistics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "preferences": {
+          "type": "object"
+        },
+        "stats": {
+          "type": "object"
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoUrl",
+        "theme",
+        "preferences",
+        "stats",
+        "lastSyncAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "User-created or default collection folder for organizing manuscripts and notes.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "collection": {
+          "type": "string",
+          "enum": ["stories", "poetry", "ideas", "journal"]
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "clientId",
+        "name",
+        "parentId",
+        "collection",
+        "isPrivate",
+        "deleted",
+        "clientCreatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoryProject": {
+      "title": "StoryProject",
+      "description": "Story Studio project with plot beats, characters, locations, timeline, dialogues, and world rules.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "seriesName": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "synopsis": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "coverPalette": {
+          "type": "string",
+          "enum": ["gold", "crimson", "emerald", "slate"]
+        },
+        "coverImage": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "plotBeats": {
+          "type": "array"
+        },
+        "characters": {
+          "type": "array"
+        },
+        "locations": {
+          "type": "array"
+        },
+        "timelineEvents": {
+          "type": "array"
+        },
+        "dialogues": {
+          "type": "array"
+        },
+        "worldRules": {
+          "type": "array"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "clientId",
+        "title",
+        "subtitle",
+        "seriesName",
+        "author",
+        "genre",
+        "synopsis",
+        "coverPalette",
+        "coverImage",
+        "plotBeats",
+        "characters",
+        "locations",
+        "timelineEvents",
+        "dialogues",
+        "worldRules",
+        "deleted",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VaultDocument": {
+      "title": "VaultDocument",
+      "description": "User note, story chapter, poem, or journal manuscript.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 850000
+        },
+        "collection": {
+          "type": "string",
+          "enum": ["stories", "poetry", "ideas", "journal"]
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "storyProjectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "chapterNumber": {
+          "type": "number"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "isPinned": {
+          "type": "boolean"
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "properties": {
+          "type": "array"
+        },
+        "wordCount": {
+          "type": "number"
+        },
+        "charCount": {
+          "type": "number"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "clientId",
+        "title",
+        "subtitle",
+        "content",
+        "collection",
+        "folderId",
+        "storyProjectId",
+        "chapterNumber",
+        "tags",
+        "isPinned",
+        "isFavorite",
+        "isPrivate",
+        "properties",
+        "wordCount",
+        "charCount",
+        "deleted",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Active or revoked browser/device session metadata for session management.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "sessionId",
+        "deviceLabel",
+        "userAgent",
+        "revoked",
+        "createdAt",
+        "lastActiveAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{profileDocId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile, theme, editor preferences, and writing stats isolated to the authenticated owner."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": {
+        "$ref": "#/entities/Folder"
+      },
+      "description": "User folders for organizing stories, poetry, ideas, and journals."
+    },
+    "/users/{userId}/stories/{storyId}": {
+      "schema": {
+        "$ref": "#/entities/StoryProject"
+      },
+      "description": "User story projects and worldbuilding metadata."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": {
+        "$ref": "#/entities/VaultDocument"
+      },
+      "description": "User manuscripts, notes, poems, and chapters."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/DeviceSession"
+      },
+      "description": "Device session heartbeats and revocation flags."
+    }
+  }
+}
