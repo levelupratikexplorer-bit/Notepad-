@@ -272,12 +272,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#0F1412] min-w-0">
+    <div className="flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
       {/* Editor Top Utility Bar */}
-      <div className="no-print px-4 py-2.5 bg-[#151C19] border-b border-white/[0.07] flex items-center justify-between gap-3 flex-wrap">
+      <div className="no-print px-4 py-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           {paneLabel && (
-            <span className="text-[11px] font-medium text-[#74C69D] shrink-0">
+            <span className="text-[11px] font-medium text-[var(--accent-text)] shrink-0">
               {paneLabel}
             </span>
           )}
@@ -286,7 +286,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             <select
               value={doc.id}
               onChange={(e) => onSelectDocument(e.target.value)}
-              className="bg-[#0F1412] border border-white/10 rounded-md px-2.5 py-1 text-xs text-[#EEF3F0] outline-none max-w-[200px] truncate"
+              className="bg-[var(--bg-inset)] border border-[var(--border-strong)] rounded-md px-2.5 py-1 text-xs text-[var(--text-primary)] outline-none max-w-[200px] truncate"
             >
               {allDocuments.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -301,7 +301,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             onChange={(e) =>
               onUpdateDocument(doc.id, { collection: e.target.value as CollectionType })
             }
-            className="bg-[#0F1412] border border-white/[0.08] rounded-md px-2 py-1 text-xs text-[#95A89E] outline-none"
+            className="bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] outline-none"
           >
             <option value="stories">Stories</option>
             <option value="poetry">Poetry</option>
@@ -312,7 +312,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           <select
             value={doc.folderId || ''}
             onChange={(e) => onUpdateDocument(doc.id, { folderId: e.target.value || null })}
-            className="bg-[#0F1412] border border-white/[0.08] rounded-md px-2 py-1 text-xs text-[#95A89E] outline-none max-w-[150px]"
+            className="bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] outline-none max-w-[150px]"
           >
             <option value="">No Folder</option>
             {folders.map((f) => (
@@ -328,7 +328,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               onChange={(e) =>
                 onUpdateDocument(doc.id, { storyProjectId: e.target.value || undefined })
               }
-              className="hidden xl:block bg-[#0F1412] border border-white/[0.08] rounded-md px-2 py-1 text-xs text-[#95A89E] outline-none max-w-[160px]"
+              className="hidden xl:block bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] outline-none max-w-[160px]"
             >
               <option value="">Standalone Note</option>
               {stories.map((s) => (
@@ -341,7 +341,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-[#64786E] mr-1.5 font-mono-tabular">
+          <span className="text-[11px] text-[var(--text-muted)] mr-1.5 font-mono-tabular">
             {saveState === 'saving' ? 'Saving...' : 'Saved'}
           </span>
 
@@ -350,7 +350,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             onClick={() => onUpdateDocument(doc.id, { isPinned: !doc.isPinned })}
             title="Pin to top"
             className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-              doc.isPinned ? 'text-[#74C69D] bg-[#1C2521]' : 'text-[#95A89E] hover:text-[#EEF3F0]'
+              doc.isPinned
+                ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Pin className="w-3.5 h-3.5" />
@@ -362,8 +364,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             title="Favorite"
             className={`p-1.5 rounded-md transition-colors cursor-pointer ${
               doc.isFavorite
-                ? 'text-[#74C69D] bg-[#1C2521]'
-                : 'text-[#95A89E] hover:text-[#EEF3F0]'
+                ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Star className="w-3.5 h-3.5" />
@@ -376,8 +378,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               title={isSplitMode ? 'Single Pane' : 'Split Pane Editor'}
               className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 isSplitMode
-                  ? 'text-[#74C69D] bg-[#1C2521]'
-                  : 'text-[#95A89E] hover:text-[#EEF3F0]'
+                  ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               <Columns2 className="w-3.5 h-3.5" />
@@ -391,8 +393,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               title={isFocusMode ? 'Exit Focus Mode' : 'Focus Mode'}
               className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 isFocusMode
-                  ? 'text-[#74C69D] bg-[#1C2521]'
-                  : 'text-[#95A89E] hover:text-[#EEF3F0]'
+                  ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               {isFocusMode ? (
@@ -407,14 +409,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             <button
               type="button"
               onClick={() => setShowExportMenu(!showExportMenu)}
-              className="px-2.5 py-1.5 rounded-md bg-[#1C2521] hover:bg-[#232f2a] text-xs text-[#EEF3F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5 text-[#5FB388]" />
+              <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
               <span>Export</span>
             </button>
             {showExportMenu && (
               <div
-                className="absolute right-0 mt-1.5 w-44 bg-[#151C19] border border-white/10 rounded-lg shadow-xl py-1 z-30"
+                className="absolute right-0 mt-1.5 w-44 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-xl py-1 z-30"
                 onMouseLeave={() => setShowExportMenu(false)}
               >
                 <button
@@ -423,9 +425,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                     exportDocumentAsDocx(doc);
                     setShowExportMenu(false);
                   }}
-                  className="w-full px-3 py-2 text-left text-xs text-[#EEF3F0] hover:bg-[#1C2521] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5 text-[#5FB388]" />
+                  <FileText className="w-3.5 h-3.5 text-[var(--accent)]" />
                   <span>Word (.docx)</span>
                 </button>
                 <button
@@ -434,9 +436,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                     exportDocumentAsMarkdown(doc);
                     setShowExportMenu(false);
                   }}
-                  className="w-full px-3 py-2 text-left text-xs text-[#EEF3F0] hover:bg-[#1C2521] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5 text-[#95A89E]" />
+                  <FileText className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                   <span>Markdown (.md)</span>
                 </button>
                 <button
@@ -445,9 +447,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                     setShowExportMenu(false);
                     onPrintDocument(doc);
                   }}
-                  className="w-full px-3 py-2 text-left text-xs text-[#EEF3F0] hover:bg-[#1C2521] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5 text-[#95A89E]" />
+                  <Printer className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                   <span>Print / Save PDF</span>
                 </button>
               </div>
@@ -459,7 +461,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               type="button"
               onClick={onClosePane}
               title="Close Pane"
-              className="p-1.5 rounded-md text-[#95A89E] hover:text-red-400 cursor-pointer"
+              className="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-red-500 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -468,12 +470,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       </div>
 
       {/* Rich Formatting Ribbon */}
-      <div className="no-print px-4 py-1.5 bg-[#121815] border-b border-white/[0.06] flex items-center gap-1 flex-wrap">
+      <div className="no-print px-4 py-1.5 bg-[var(--bg-toolbar)] border-b border-[var(--border-hairline)] flex items-center gap-1 flex-wrap">
         <button
           type="button"
           onClick={() => execFormat('undo')}
           title="Undo"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
@@ -481,18 +483,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('redo')}
           title="Redo"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-white/10 mx-1" />
+        <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
         <button
           type="button"
           onClick={() => execFormat('bold')}
           title="Bold"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Bold className="w-3.5 h-3.5" />
         </button>
@@ -500,7 +502,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('italic')}
           title="Italic"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Italic className="w-3.5 h-3.5" />
         </button>
@@ -508,18 +510,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('underline')}
           title="Underline"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Underline className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-white/10 mx-1" />
+        <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
         <button
           type="button"
           onClick={() => execFormat('formatBlock', 'H1')}
           title="Heading 1"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#74C69D] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Heading1 className="w-3.5 h-3.5" />
         </button>
@@ -527,7 +529,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('formatBlock', 'H2')}
           title="Heading 2"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#74C69D] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Heading2 className="w-3.5 h-3.5" />
         </button>
@@ -535,7 +537,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('formatBlock', 'H3')}
           title="Heading 3"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#74C69D] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Heading3 className="w-3.5 h-3.5" />
         </button>
@@ -543,18 +545,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('formatBlock', 'BLOCKQUOTE')}
           title="Blockquote"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#74C69D] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Quote className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-white/10 mx-1" />
+        <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
         <button
           type="button"
           onClick={() => execFormat('insertUnorderedList')}
           title="Bullet List"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <List className="w-3.5 h-3.5" />
         </button>
@@ -562,18 +564,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('insertOrderedList')}
           title="Numbered List"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <ListOrdered className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-white/10 mx-1" />
+        <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
         <button
           type="button"
           onClick={() => execFormat('justifyLeft')}
           title="Align Left"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <AlignLeft className="w-3.5 h-3.5" />
         </button>
@@ -581,7 +583,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('justifyCenter')}
           title="Align Center"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <AlignCenter className="w-3.5 h-3.5" />
         </button>
@@ -589,30 +591,30 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           type="button"
           onClick={() => execFormat('justifyRight')}
           title="Align Right"
-          className="p-1.5 rounded text-[#95A89E] hover:text-[#EEF3F0] hover:bg-white/[0.05] cursor-pointer"
+          className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <AlignRight className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-white/10 mx-1" />
+        <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
         {/* Wiki Link Insertion */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setShowWikiPicker(!showWikiPicker)}
-            className="px-2 py-1 rounded text-[11px] text-[#95A89E] hover:text-[#74C69D] hover:bg-white/[0.05] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="px-2 py-1 rounded text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Link2 className="w-3.5 h-3.5" />
             <span>Link Note</span>
           </button>
           {showWikiPicker && (
-            <div className="absolute left-0 mt-1 w-64 max-h-60 overflow-y-auto bg-[#151C19] border border-white/10 rounded-lg shadow-xl py-1 z-30">
-              <div className="px-3 py-1.5 text-[11px] text-[#64786E] border-b border-white/[0.06]">
+            <div className="absolute left-0 mt-1 w-64 max-h-60 overflow-y-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-xl py-1 z-30">
+              <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] border-b border-[var(--border-hairline)]">
                 Insert [[Wiki Link]]
               </div>
               {allDocuments.filter((d) => d.id !== doc.id).length === 0 ? (
-                <div className="px-3 py-2 text-xs text-[#64786E]">No other notes yet.</div>
+                <div className="px-3 py-2 text-xs text-[var(--text-muted)]">No other notes yet.</div>
               ) : (
                 allDocuments
                   .filter((d) => d.id !== doc.id)
@@ -621,7 +623,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                       key={d.id}
                       type="button"
                       onClick={() => insertWikiLink(d.title || 'Untitled')}
-                      className="w-full px-3 py-1.5 text-left text-xs text-[#EEF3F0] hover:bg-[#1C2521] truncate cursor-pointer"
+                      className="w-full px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] truncate cursor-pointer"
                     >
                       {d.title || 'Untitled'}
                     </button>
@@ -637,14 +639,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           title="Find & Replace"
           className={`p-1.5 rounded transition-colors cursor-pointer ${
             showFindReplace
-              ? 'text-[#74C69D] bg-[#1C2521]'
-              : 'text-[#95A89E] hover:text-[#EEF3F0]'
+              ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           }`}
         >
           <Search className="w-3.5 h-3.5" />
         </button>
 
-        <div className="ml-auto flex items-center gap-2 text-[11px] text-[#95A89E]">
+        <div className="ml-auto flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
           <button
             type="button"
             onClick={() =>
@@ -652,14 +654,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 editorFont: preferences.editorFont === 'sans' ? 'serif' : 'sans',
               })
             }
-            className="px-2 py-0.5 rounded border border-white/[0.08] hover:border-[#5FB388]/50 cursor-pointer"
+            className="px-2 py-0.5 rounded border border-[var(--border-hairline)] hover:border-[var(--accent)] cursor-pointer"
           >
             {preferences.editorFont === 'serif' ? 'Serif' : 'Sans + বাংলা'}
           </button>
           <select
             value={preferences.fontSize}
             onChange={(e) => onUpdatePreferences({ fontSize: Number(e.target.value) })}
-            className="bg-[#0F1412] border border-white/[0.08] rounded px-1.5 py-0.5 text-[11px] text-[#95A89E] outline-none"
+            className="bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] outline-none"
             title="Font size"
           >
             {[15, 16, 17, 18, 20, 22].map((sz) => (
@@ -671,7 +673,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           <select
             value={preferences.lineHeight}
             onChange={(e) => onUpdatePreferences({ lineHeight: Number(e.target.value) })}
-            className="bg-[#0F1412] border border-white/[0.08] rounded px-1.5 py-0.5 text-[11px] text-[#95A89E] outline-none"
+            className="bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] outline-none"
             title="Line spacing"
           >
             <option value={1.5}>1.5x</option>
@@ -683,25 +685,25 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
       {/* Find & Replace Bar */}
       {showFindReplace && (
-        <div className="no-print px-4 py-2 bg-[#151C19] border-b border-white/[0.07] flex flex-wrap items-center gap-2">
+        <div className="no-print px-4 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={findText}
             onChange={(e) => setFindText(e.target.value)}
             placeholder="Find text..."
-            className="bg-[#0F1412] border border-white/10 rounded px-2.5 py-1 text-xs text-[#EEF3F0] outline-none focus:border-[#5FB388]"
+            className="bg-[var(--bg-inset)] border border-[var(--border-strong)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
           />
           <input
             type="text"
             value={replaceText}
             onChange={(e) => setReplaceText(e.target.value)}
             placeholder="Replace with..."
-            className="bg-[#0F1412] border border-white/10 rounded px-2.5 py-1 text-xs text-[#EEF3F0] outline-none focus:border-[#5FB388]"
+            className="bg-[var(--bg-inset)] border border-[var(--border-strong)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
           />
           <button
             type="button"
             onClick={handleReplaceAll}
-            className="px-3 py-1 rounded bg-[#5FB388] text-[#0F1412] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+            className="px-3 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
           >
             <Replace className="w-3 h-3" />
             <span>Replace All</span>
@@ -709,7 +711,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           <button
             type="button"
             onClick={() => setShowFindReplace(false)}
-            className="ml-auto text-[#64786E] hover:text-[#EEF3F0]"
+            className="ml-auto text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -725,26 +727,26 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               value={title}
               onChange={(e) => handleTitleChange(e.target.value)}
               placeholder="Manuscript Title..."
-              className="w-full bg-transparent font-editorial text-3xl sm:text-4xl font-semibold text-[#F2F7F4] placeholder:text-[#485950] outline-none"
+              className="w-full bg-transparent font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)] placeholder:text-[var(--text-placeholder)] outline-none"
             />
             <input
               type="text"
               value={subtitle}
               onChange={(e) => handleSubtitleChange(e.target.value)}
               placeholder="Subtitle, chapter note, or premise..."
-              className="w-full bg-transparent text-sm text-[#95A89E] placeholder:text-[#485950] outline-none"
+              className="w-full bg-transparent text-sm text-[var(--text-secondary)] placeholder:text-[var(--text-placeholder)] outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#95A89E]">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
               {doc.tags.map((tag) => (
-                <span key={tag} className="inline-flex items-center gap-1 text-[#74C69D]">
+                <span key={tag} className="inline-flex items-center gap-1 text-[var(--accent-text)]">
                   <span>#{tag}</span>
                   <button
                     type="button"
                     onClick={() => removeTag(tag)}
-                    className="text-[#64786E] hover:text-red-400 cursor-pointer"
+                    className="text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
                     aria-label={`Remove tag ${tag}`}
                   >
                     ×
@@ -757,7 +759,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   value={newTag}
                   onChange={(e) => setNewTag(e.target.value)}
                   placeholder="+ add tag"
-                  className="bg-transparent text-xs text-[#95A89E] placeholder:text-[#64786E] outline-none w-24 focus:w-32 transition-all"
+                  className="bg-transparent text-xs text-[var(--text-secondary)] placeholder:text-[var(--text-muted)] outline-none w-24 focus:w-32 transition-all"
                 />
               </form>
             </div>
@@ -765,7 +767,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             <button
               type="button"
               onClick={() => setShowProperties(!showProperties)}
-              className="text-xs text-[#95A89E] hover:text-[#74C69D] inline-flex items-center gap-1 cursor-pointer"
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer"
             >
               <span>Properties ({doc.properties.length})</span>
               {showProperties ? (
@@ -777,20 +779,22 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           </div>
 
           {showProperties && (
-            <div className="bg-[#151C19] border border-white/[0.08] rounded-xl p-4 space-y-2.5">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#95A89E]">Manuscript Properties</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  Manuscript Properties
+                </span>
                 <button
                   type="button"
                   onClick={addProperty}
-                  className="text-xs text-[#74C69D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3 h-3" />
                   <span>Add property</span>
                 </button>
               </div>
               {doc.properties.length === 0 ? (
-                <div className="text-xs text-[#64786E]">
+                <div className="text-xs text-[var(--text-muted)]">
                   No properties defined yet (e.g., Status, POV, Setting, Target).
                 </div>
               ) : (
@@ -801,19 +805,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                         type="text"
                         value={prop.key}
                         onChange={(e) => updateProperty(idx, 'key', e.target.value)}
-                        className="col-span-4 bg-[#0F1412] border border-white/[0.08] rounded px-2.5 py-1.5 text-xs text-[#95A89E] outline-none focus:border-[#5FB388]"
+                        className="col-span-4 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1.5 text-xs text-[var(--text-secondary)] outline-none focus:border-[var(--accent)]"
                       />
                       <input
                         type="text"
                         value={prop.value}
                         onChange={(e) => updateProperty(idx, 'value', e.target.value)}
                         placeholder="Value..."
-                        className="col-span-7 bg-[#0F1412] border border-white/[0.08] rounded px-2.5 py-1.5 text-xs text-[#EEF3F0] outline-none focus:border-[#5FB388]"
+                        className="col-span-7 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <button
                         type="button"
                         onClick={() => removeProperty(idx)}
-                        className="col-span-1 p-1 text-[#64786E] hover:text-red-400 flex justify-center cursor-pointer"
+                        className="col-span-1 p-1 text-[var(--text-muted)] hover:text-red-500 flex justify-center cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -840,14 +844,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   ? "'Cormorant Garamond', 'Noto Sans Bengali', Georgia, serif"
                   : "'Plus Jakarta Sans', 'Noto Sans Bengali', sans-serif",
             }}
-            className="ink-editor-content min-h-[420px] text-[#E3ECE7] pb-12 empty:before:content-[attr(data-placeholder)] empty:before:text-[#4F6157]"
+            className="ink-editor-content min-h-[420px] text-[var(--text-primary)] pb-12 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--text-placeholder)]"
           />
 
           {(backlinks.length > 0 || outgoingLinks.length > 0) && (
-            <div className="pt-6 border-t border-white/[0.07] space-y-4">
+            <div className="pt-6 border-t border-[var(--border-hairline)] space-y-4">
               {backlinks.length > 0 && (
                 <div>
-                  <div className="text-xs font-medium text-[#95A89E] mb-2">
+                  <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
                     Linked Mentions (Backlinks · {backlinks.length})
                   </div>
                   <div className="space-y-1.5">
@@ -860,10 +864,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                             ? onOpenInOtherPane(b.id)
                             : onSelectDocument(b.id)
                         }
-                        className="w-full text-left px-3 py-2 rounded-lg bg-[#151C19] hover:bg-[#1C2521] border border-white/[0.06] flex items-center justify-between text-xs cursor-pointer transition-colors"
+                        className="w-full text-left px-3 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-between text-xs cursor-pointer transition-colors"
                       >
-                        <span className="text-[#EEF3F0] truncate">{b.title}</span>
-                        <span className="text-[#64786E] shrink-0">
+                        <span className="text-[var(--text-primary)] truncate">{b.title}</span>
+                        <span className="text-[var(--text-muted)] shrink-0">
                           {b.collection} · {formatRelativeDate(b.updatedAt)}
                         </span>
                       </button>
@@ -877,14 +881,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       </div>
 
       {/* Clean Writing Metrics Bar */}
-      <div className="no-print px-5 py-2 bg-[#151C19] border-t border-white/[0.07] flex items-center justify-between text-[11px] text-[#95A89E] font-mono-tabular">
+      <div className="no-print px-5 py-2 bg-[var(--bg-surface)] border-t border-[var(--border-hairline)] flex items-center justify-between text-[11px] text-[var(--text-secondary)] font-mono-tabular">
         <div className="flex items-center gap-4">
           <span>{liveMetrics.words.toLocaleString()} words</span>
           <span>{liveMetrics.characters.toLocaleString()} chars</span>
           <span>{liveMetrics.readingMinutes} min read</span>
-          {liveMetrics.hasBengali && <span className="text-[#74C69D]">বাংলা Unicode Active</span>}
+          {liveMetrics.hasBengali && (
+            <span className="text-[var(--accent-text)]">বাংলা Unicode Active</span>
+          )}
         </div>
-        <span className="hidden sm:inline text-[#64786E]">
+        <span className="hidden sm:inline text-[var(--text-muted)]">
           Updated {formatRelativeDate(doc.updatedAt)}
         </span>
       </div>

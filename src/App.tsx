@@ -1,15 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowLeftRight,
+  Check,
+  Cloud,
+  CloudOff,
   FilePlus2,
   Lock,
   Menu,
+  Moon,
+  RefreshCw,
   Search,
+  Sun,
+  User as UserIcon,
+  X,
 } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { DashboardView } from './components/DashboardView';
 import { GraphView } from './components/GraphView';
+import { MigrationModal } from './components/MigrationModal';
 import { PrintSheet } from './components/PrintSheet';
 import { QuickIdeaModal } from './components/QuickIdeaModal';
 import { RichTextEditorPane } from './components/RichTextEditorPane';
@@ -18,16 +28,46 @@ import { Sidebar } from './components/Sidebar';
 import { StoryStudioView } from './components/StoryStudioView';
 import { VaultLockScreen } from './components/VaultLockScreen';
 import { INITIAL_VAULT_DATA } from './data/seedVault';
+import {
+  auth,
+  onAuthStateChanged,
+  signInWithGoogle,
+  signOutFromGoogle,
+  type User,
+} from './lib/firebase';
 import type {
+  CloudUserProfile,
   CollectionType,
+  ConflictRecord,
+  DeviceSession,
   EditorPreferences,
   Folder,
   StoryProject,
+  SyncStatus,
+  ThemeMode,
   VaultData,
   VaultDocument,
   VaultSecurityMeta,
   WorkspaceMode,
 } from './types/vault';
+import {
+  applyThemeToDom,
+  clearOfflineQueue,
+  fetchAccountProfile,
+  getSavedTheme,
+  hasMigratedUid,
+  hasPendingQueueItems,
+  heartbeatSession,
+  loadOfflineQueue,
+  markUidMigrated,
+  migrateLocalToCloud,
+  pullCloudVault,
+  pushCloudSync,
+  revokeSession,
+  saveOfflineQueue,
+  SessionRevokedError,
+  type OfflineSyncQueue,
+} from './utils/cloudSync';
 import {
   changeMasterPasswordWithDek,
   disableVaultEncryption,
@@ -42,12 +82,25 @@ import {
 } from './utils/storageManager';
 import { getTodayKey } from './utils/textMetrics';
 
+const DEFAULT_FOLDER_IDS = new Set([
+  'folder-amar-golpo',
+  'folder-kobita',
+  'folder-ideas',
+  'folder-personal-diary',
+]);
+
+function hasUserLocalContent(data: VaultData | null): boolean {
+  if (!data) return false;
+  if (data.documents.length > 0 || data.stories.length > 0) return true;
+  return data.folders.some((f) => !DEFAULT_FOLDER_IDS.has(f.id));
+}
+
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
   const [securityMeta, setSecurityMeta] = useState<VaultSecurityMeta | null>(() =>
     loadSecurityMeta()
   );
   const [dek, setDek] = useState<CryptoKey | null>(null);
-  // Require password setup on initial launch if not yet protected, or unlock screen if encrypted
   const [isLocked, setIsLocked] = useState<boolean>(true);
 
   const [vaultData, setVaultData] = useState<VaultData>(() => {
@@ -57,6 +110,21 @@ export default function App() {
     }
     return loadPlainVault() || INITIAL_VAULT_DATA;
   });
+
+  // Cloud Auth & Sync state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [cloudProfile, setCloudProfile] = useState<CloudUserProfile | null>(null);
+  const [sessions, setSessions] = useState<DeviceSession[]>([]);
+  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'local'
+  );
+  const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
+  const [migrationVault, setMigrationVault] = useState<VaultData | null>(null);
+  const [isMigrationOpen, setIsMigrationOpen] = useState(false);
 
   const [workspace, setWorkspace] = useState<WorkspaceMode>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -77,7 +145,73 @@ export default function App() {
   const [isQuickIdeaOpen, setIsQuickIdeaOpen] = useState(false);
   const [printDoc, setPrintDoc] = useState<VaultDocument | null>(null);
 
-  // Persist vault changes (encrypted or plaintext)
+  const vaultDataRef = useRef<VaultData>(vaultData);
+  vaultDataRef.current = vaultData;
+  const themeRef = useRef<ThemeMode>(theme);
+  themeRef.current = theme;
+  const syncTimerRef = useRef<number | null>(null);
+  const isSyncingRef = useRef(false);
+  const hydratedUidRef = useRef<string | null>(null);
+
+  // Apply theme class to <html>
+  useEffect(() => {
+    applyThemeToDom(theme);
+  }, [theme]);
+
+  // Network online/offline listeners
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (firebaseUser) {
+        setSyncStatus('syncing');
+      } else {
+        setSyncStatus('local');
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [firebaseUser]);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        hydratedUidRef.current = null;
+        setCloudProfile(null);
+        setSessions([]);
+        setIsMigrationOpen(false);
+        setMigrationVault(null);
+        setSyncStatus(isOnline ? 'local' : 'offline');
+        return;
+      }
+
+      // If no local encryption password is enabled, unlock automatically upon Google Sign-In
+      const meta = loadSecurityMeta();
+      if (!meta?.encryptionEnabled) {
+        setIsLocked(false);
+      }
+
+      setCloudProfile({
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || '',
+        photoUrl: user.photoURL || '',
+        lastSyncAt: null,
+      });
+    });
+    return () => unsub();
+  }, [isOnline]);
+
+  // Persist vault changes locally (encrypted or plaintext)
   useEffect(() => {
     if (isLocked) return;
     if (securityMeta?.encryptionEnabled && dek) {
@@ -86,6 +220,220 @@ export default function App() {
       savePlainVault(vaultData);
     }
   }, [vaultData, isLocked, securityMeta, dek]);
+
+  const handleConflicts = useCallback((conflicts: ConflictRecord[]) => {
+    if (!conflicts.length) return;
+    const names = conflicts.map((c) => `"${c.title}"`).join(', ');
+    setNoticeBanner(
+      `Concurrent edits detected for ${names}. A "(Conflict Copy)" note was created so nothing was lost.`
+    );
+  }, []);
+
+  const handleSessionRevoked = useCallback(async () => {
+    setNoticeBanner('This device session was revoked from another device. Signed out of cloud sync.');
+    await signOutFromGoogle().catch(() => {});
+  }, []);
+
+  // Flush offline queue to Cloud SQL
+  const flushSyncQueue = useCallback(
+    async (userOverride?: User) => {
+      const user = userOverride || firebaseUser;
+      if (!user || isLocked) return;
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      if (isSyncingRef.current) return;
+
+      const queue = loadOfflineQueue(user.uid);
+      if (!hasPendingQueueItems(queue)) {
+        setSyncStatus('synced');
+        return;
+      }
+
+      isSyncingRef.current = true;
+      setSyncStatus('syncing');
+
+      try {
+        const snapshot = vaultDataRef.current;
+        const dirtyDocIds = Object.keys(queue.dirtyDocBaseTimes);
+        const upsertDocuments = snapshot.documents
+          .filter((d) => dirtyDocIds.includes(d.id))
+          .map((d) => ({
+            ...d,
+            baseUpdatedAt: queue.dirtyDocBaseTimes[d.id],
+          }));
+
+        const upsertStories = snapshot.stories.filter((s) =>
+          queue.dirtyStoryIds.includes(s.id)
+        );
+        const upsertFolders = snapshot.folders.filter((f) =>
+          queue.dirtyFolderIds.includes(f.id)
+        );
+
+        const res = await pushCloudSync(user, {
+          upsertFolders,
+          deletedFolderIds: queue.deletedFolderIds,
+          upsertStories,
+          deletedStoryIds: queue.deletedStoryIds,
+          upsertDocuments,
+          deletedDocumentIds: queue.deletedDocumentIds,
+          preferences: queue.settingsDirty ? snapshot.preferences : undefined,
+          stats: queue.settingsDirty ? snapshot.stats : undefined,
+          theme: queue.settingsDirty ? themeRef.current : undefined,
+        });
+
+        clearOfflineQueue(user.uid);
+        setCloudProfile((prev) =>
+          prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
+        );
+
+        if (res.conflicts.length > 0) {
+          handleConflicts(res.conflicts);
+          setVaultData(res.vault);
+        }
+        setSyncStatus('synced');
+      } catch (err) {
+        if (err instanceof SessionRevokedError) {
+          await handleSessionRevoked();
+        } else {
+          console.error('Sync push failed:', err);
+          setSyncStatus(navigator.onLine ? 'error' : 'offline');
+        }
+      } finally {
+        isSyncingRef.current = false;
+      }
+    },
+    [firebaseUser, isLocked, handleConflicts, handleSessionRevoked]
+  );
+
+  // Trigger sync when back online
+  useEffect(() => {
+    if (isOnline && firebaseUser && !isLocked && hydratedUidRef.current === firebaseUser.uid) {
+      flushSyncQueue(firebaseUser);
+    }
+  }, [isOnline, firebaseUser, isLocked, flushSyncQueue]);
+
+  // Enqueue local edits into offline queue & schedule debounced sync
+  const enqueueQueueUpdate = useCallback(
+    (updater: (q: OfflineSyncQueue) => void) => {
+      if (!firebaseUser) {
+        setSyncStatus(navigator.onLine ? 'local' : 'offline');
+        return;
+      }
+      const queue = loadOfflineQueue(firebaseUser.uid);
+      updater(queue);
+      saveOfflineQueue(firebaseUser.uid, queue);
+
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+
+      setSyncStatus('saving');
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        flushSyncQueue(firebaseUser);
+      }, 900);
+    },
+    [firebaseUser, flushSyncQueue]
+  );
+
+  // Pull cloud data & check migration once authenticated AND unlocked
+  const pullAndHydrateCloud = useCallback(
+    async (user: User) => {
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('syncing');
+      try {
+        const [accountRes, sessionList] = await Promise.all([
+          fetchAccountProfile(user),
+          heartbeatSession(user),
+        ]);
+        setCloudProfile(accountRes.profile);
+        setSessions(sessionList);
+
+        // Flush any pending offline edits for this uid before pulling
+        const pendingQueue = loadOfflineQueue(user.uid);
+        if (hasPendingQueueItems(pendingQueue)) {
+          await flushSyncQueue(user);
+        }
+
+        // Check if local data migration is needed for this account
+        if (!hasMigratedUid(user.uid)) {
+          const localCandidate = securityMeta?.encryptionEnabled
+            ? vaultDataRef.current
+            : loadPlainVault() || vaultDataRef.current;
+
+          if (hasUserLocalContent(localCandidate)) {
+            setMigrationVault(localCandidate);
+            setIsMigrationOpen(true);
+            setSyncStatus('saved');
+            return;
+          }
+          markUidMigrated(user.uid);
+        }
+
+        const cloud = await pullCloudVault(user);
+        setVaultData(cloud.vault);
+        setTheme(cloud.theme);
+        setCloudProfile((prev) =>
+          prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
+        );
+        if (cloud.vault.documents[0]) {
+          setPrimaryDocId((prev) => prev || cloud.vault.documents[0].id);
+        }
+        if (cloud.vault.stories[0]) {
+          setActiveStoryId((prev) => prev || cloud.vault.stories[0].id);
+        }
+        setSyncStatus('synced');
+      } catch (err) {
+        if (err instanceof SessionRevokedError) {
+          await handleSessionRevoked();
+        } else {
+          console.error('Failed to hydrate cloud vault:', err);
+          setSyncStatus(navigator.onLine ? 'error' : 'offline');
+        }
+      }
+    },
+    [flushSyncQueue, handleSessionRevoked, securityMeta?.encryptionEnabled]
+  );
+
+  useEffect(() => {
+    if (!firebaseUser || isLocked) return;
+    if (hydratedUidRef.current === firebaseUser.uid) return;
+    hydratedUidRef.current = firebaseUser.uid;
+    pullAndHydrateCloud(firebaseUser);
+  }, [firebaseUser, isLocked, pullAndHydrateCloud]);
+
+  // Periodic background cloud pull every 30s when idle so multi-device edits appear
+  useEffect(() => {
+    if (!firebaseUser || isLocked || !isOnline || isMigrationOpen) return;
+    const interval = window.setInterval(async () => {
+      if (isSyncingRef.current) return;
+      const queue = loadOfflineQueue(firebaseUser.uid);
+      if (hasPendingQueueItems(queue)) {
+        await flushSyncQueue(firebaseUser);
+        return;
+      }
+      try {
+        const cloud = await pullCloudVault(firebaseUser);
+        setVaultData(cloud.vault);
+        setTheme(cloud.theme);
+        setCloudProfile((prev) =>
+          prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
+        );
+        setSyncStatus('synced');
+      } catch (err) {
+        if (err instanceof SessionRevokedError) {
+          await handleSessionRevoked();
+        }
+      }
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [firebaseUser, isLocked, isOnline, isMigrationOpen, flushSyncQueue, handleSessionRevoked]);
 
   const lockVault = useCallback(() => {
     if (!securityMeta?.encryptionEnabled) {
@@ -135,6 +483,20 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isLocked, isFocusMode]);
 
+  const handleGoogleSignIn = async () => {
+    setIsSigningInGoogle(true);
+    try {
+      await signInWithGoogle();
+    } finally {
+      setIsSigningInGoogle(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutFromGoogle();
+    setNoticeBanner('Signed out of Google account. Your local vault remains intact.');
+  };
+
   const handleInitialPasswordSetup = async (masterPassword: string, pin?: string) => {
     const res = await enableVaultEncryption(
       vaultData,
@@ -177,12 +539,42 @@ export default function App() {
     if (restoredData.documents[0]) setPrimaryDocId(restoredData.documents[0].id);
     if (restoredData.stories[0]) setActiveStoryId(restoredData.stories[0].id);
     setWorkspace('dashboard');
+
+    if (firebaseUser) {
+      enqueueQueueUpdate((q) => {
+        restoredData.folders.forEach((f) => {
+          if (!q.dirtyFolderIds.includes(f.id)) q.dirtyFolderIds.push(f.id);
+        });
+        restoredData.stories.forEach((s) => {
+          if (!q.dirtyStoryIds.includes(s.id)) q.dirtyStoryIds.push(s.id);
+        });
+        restoredData.documents.forEach((d) => {
+          if (!q.dirtyDocBaseTimes[d.id]) q.dirtyDocBaseTimes[d.id] = d.updatedAt;
+        });
+        q.settingsDirty = true;
+      });
+    }
+  };
+
+  const handleToggleTheme = () => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    themeRef.current = next;
+    enqueueQueueUpdate((q) => {
+      q.settingsDirty = true;
+    });
   };
 
   const handleUpdateDocument = useCallback(
     (docId: string, patch: Partial<VaultDocument>) => {
+      let baseUpdatedAt = new Date().toISOString();
+      let statsChanged = false;
+
       setVaultData((prev) => {
         const existing = prev.documents.find((d) => d.id === docId);
+        if (existing) {
+          baseUpdatedAt = existing.updatedAt;
+        }
         const wordDelta =
           existing && typeof patch.wordCount === 'number'
             ? Math.max(0, patch.wordCount - existing.wordCount)
@@ -191,6 +583,7 @@ export default function App() {
         const today = getTodayKey();
         let nextStats = prev.stats;
         if (wordDelta > 0) {
+          statsChanged = true;
           const isNewDay = prev.stats.lastWriteDate !== today;
           const prevDayDate = prev.stats.lastWriteDate
             ? new Date(prev.stats.lastWriteDate)
@@ -224,8 +617,16 @@ export default function App() {
           ),
         };
       });
+
+      enqueueQueueUpdate((q) => {
+        if (!q.dirtyDocBaseTimes[docId]) {
+          q.dirtyDocBaseTimes[docId] = baseUpdatedAt;
+        }
+        q.deletedDocumentIds = q.deletedDocumentIds.filter((id) => id !== docId);
+        if (statsChanged) q.settingsDirty = true;
+      });
     },
-    []
+    [enqueueQueueUpdate]
   );
 
   const handleCreateDocument = (
@@ -267,6 +668,9 @@ export default function App() {
       ...prev,
       documents: [newDoc, ...prev.documents],
     }));
+    enqueueQueueUpdate((q) => {
+      q.dirtyDocBaseTimes[id] = nowIso;
+    });
     setPrimaryDocId(id);
     setWorkspace('editor');
   };
@@ -277,6 +681,12 @@ export default function App() {
       if (primaryDocId === docId) setPrimaryDocId(remaining[0]?.id || '');
       if (secondaryDocId === docId) setSecondaryDocId(remaining[0]?.id || '');
       return { ...prev, documents: remaining };
+    });
+    enqueueQueueUpdate((q) => {
+      delete q.dirtyDocBaseTimes[docId];
+      if (!q.deletedDocumentIds.includes(docId)) {
+        q.deletedDocumentIds.push(docId);
+      }
     });
   };
 
@@ -298,6 +708,11 @@ export default function App() {
       ...prev,
       folders: [...prev.folders, folder],
     }));
+    enqueueQueueUpdate((q) => {
+      if (!q.dirtyFolderIds.includes(folder.id)) {
+        q.dirtyFolderIds.push(folder.id);
+      }
+    });
     if (payload.isPrivate) setShowPrivateFolders(true);
   };
 
@@ -330,6 +745,11 @@ export default function App() {
       ...prev,
       stories: [newStory, ...prev.stories],
     }));
+    enqueueQueueUpdate((q) => {
+      if (!q.dirtyStoryIds.includes(id)) {
+        q.dirtyStoryIds.push(id);
+      }
+    });
     setActiveStoryId(id);
     setWorkspace('studio');
   };
@@ -341,6 +761,11 @@ export default function App() {
         s.id === storyId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s
       ),
     }));
+    enqueueQueueUpdate((q) => {
+      if (!q.dirtyStoryIds.includes(storyId)) {
+        q.dirtyStoryIds.push(storyId);
+      }
+    });
   };
 
   const handleSaveQuickIdea = (payload: {
@@ -352,15 +777,17 @@ export default function App() {
   }) => {
     const nowIso = new Date().toISOString();
     let targetStoryId = payload.attachStoryId;
+    let createdStoryId: string | null = null;
 
     if (payload.convertToStory) {
       const storyId = `story-${Date.now()}`;
+      createdStoryId = storyId;
       const newStory: StoryProject = {
         id: storyId,
         title: payload.title,
         subtitle: 'Converted from Quick Idea',
         seriesName: 'New Story',
-        author: 'Author',
+        author: cloudProfile?.displayName || 'Author',
         genre: 'Fiction',
         synopsis: payload.content.replace(/<[^>]+>/g, ' ').trim(),
         coverPalette: 'emerald',
@@ -380,7 +807,7 @@ export default function App() {
       setActiveStoryId(storyId);
     }
 
-    const docId = `doc-${Date.now()}`;
+    const docId = `doc-${Date.now() + 1}`;
     const newDoc: VaultDocument = {
       id: docId,
       title: payload.title,
@@ -404,6 +831,13 @@ export default function App() {
       ...prev,
       documents: [newDoc, ...prev.documents],
     }));
+
+    enqueueQueueUpdate((q) => {
+      q.dirtyDocBaseTimes[docId] = nowIso;
+      if (createdStoryId && !q.dirtyStoryIds.includes(createdStoryId)) {
+        q.dirtyStoryIds.push(createdStoryId);
+      }
+    });
 
     if (payload.convertToStory) {
       setWorkspace('studio');
@@ -434,6 +868,47 @@ export default function App() {
     }, 100);
   };
 
+  const handleRunMigration = async () => {
+    if (!firebaseUser || !migrationVault) {
+      throw new Error('No cloud user or local vault data available for migration.');
+    }
+    const res = await migrateLocalToCloud(firebaseUser, migrationVault, theme);
+    markUidMigrated(firebaseUser.uid);
+    setVaultData(res.vault);
+    setTheme(res.theme);
+    setCloudProfile((prev) =>
+      prev ? { ...prev, lastSyncAt: res.lastSyncAt } : prev
+    );
+    setSyncStatus('synced');
+    return {
+      migratedFolders: res.migratedFolders,
+      migratedStories: res.migratedStories,
+      migratedDocuments: res.migratedDocuments,
+      skippedDuplicates: res.skippedDuplicates,
+    };
+  };
+
+  const handleSkipMigration = async () => {
+    if (firebaseUser) {
+      markUidMigrated(firebaseUser.uid);
+      setIsMigrationOpen(false);
+      setMigrationVault(null);
+      try {
+        const cloud = await pullCloudVault(firebaseUser);
+        setVaultData(cloud.vault);
+        setTheme(cloud.theme);
+        setCloudProfile((prev) =>
+          prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
+        );
+        setSyncStatus('synced');
+      } catch (err) {
+        console.error(err);
+      }
+    } else {
+      setIsMigrationOpen(false);
+    }
+  };
+
   const primaryDoc = useMemo(
     () =>
       vaultData.documents.find((d) => d.id === primaryDocId) ||
@@ -455,6 +930,15 @@ export default function App() {
     return (
       <VaultLockScreen
         meta={securityMeta}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        cloudUserEmail={firebaseUser?.email}
+        isSigningInGoogle={isSigningInGoogle}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={firebaseUser ? handleGoogleSignOut : undefined}
+        onContinueWithoutPassword={
+          !securityMeta?.encryptionEnabled ? () => setIsLocked(false) : undefined
+        }
         onSetupPassword={handleInitialPasswordSetup}
         onUnlock={handleUnlock}
         onRestoreBackup={handleRestoreBackup}
@@ -468,12 +952,22 @@ export default function App() {
     split: 'Multi-Pane Split Editor',
     studio: 'Story Studio',
     graph: 'Knowledge Graph',
-    security: 'Password Protection & Backup',
+    security: 'Account & Security',
+  };
+
+  const syncLabelMap: Record<SyncStatus, string> = {
+    local: 'Local',
+    saving: 'Saving...',
+    saved: 'Saved',
+    syncing: 'Syncing...',
+    synced: 'Synced',
+    offline: 'Offline',
+    error: 'Sync Retry',
   };
 
   return (
     <>
-      <div className="no-print h-screen w-screen overflow-hidden bg-[#0F1412] text-[#EEF3F0] flex">
+      <div className="no-print h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] flex">
         {!isFocusMode && (
           <Sidebar
             isCollapsed={isSidebarCollapsed}
@@ -512,13 +1006,13 @@ export default function App() {
         {/* Main Workspace Canvas */}
         <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
           {!isFocusMode && (
-            <header className="px-5 py-3 bg-[#0F1412] border-b border-white/[0.07] flex items-center justify-between gap-6 shrink-0">
+            <header className="px-5 py-3 bg-[var(--bg-canvas)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
               {/* Zone 1: Context Breadcrumb */}
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
                   onClick={() => setIsSidebarCollapsed((p) => !p)}
-                  className="md:hidden p-1.5 rounded-md text-[#95A89E] hover:text-[#EEF3F0]"
+                  className="md:hidden p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   aria-label="Toggle navigation"
                 >
                   <Menu className="w-4 h-4" />
@@ -527,13 +1021,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setWorkspace('dashboard')}
-                    className="p-1.5 rounded-md text-[#95A89E] hover:text-[#74C69D] hover:bg-[#151C19] transition-colors cursor-pointer"
+                    className="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer"
                     title="Back to Dashboard"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 )}
-                <div className="text-sm font-medium text-[#EEF3F0] truncate">
+                <div className="text-sm font-medium text-[var(--text-primary)] truncate">
                   {workspaceLabel[workspace]}
                 </div>
               </div>
@@ -542,19 +1036,88 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsCommandOpen(true)}
-                className="hidden sm:flex items-center justify-between gap-8 px-3.5 py-1.5 rounded-lg bg-[#151C19] hover:bg-[#1C2521] border border-white/[0.08] text-xs text-[#95A89E] w-72 lg:w-96 transition-colors cursor-pointer"
+                className="hidden md:flex items-center justify-between gap-8 px-3.5 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--text-secondary)] w-64 lg:w-88 transition-colors cursor-pointer"
               >
                 <span className="inline-flex items-center gap-2 truncate">
-                  <Search className="w-3.5 h-3.5 text-[#5FB388] shrink-0" />
+                  <Search className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                   <span className="truncate">Search manuscripts, characters, #tags...</span>
                 </span>
-                <span className="text-[11px] text-[#64786E] font-mono-tabular shrink-0">
+                <span className="text-[11px] text-[var(--text-muted)] font-mono-tabular shrink-0">
                   Ctrl+K
                 </span>
               </button>
 
-              {/* Zone 3: Primary Action */}
-              <div className="flex items-center gap-2.5 shrink-0">
+              {/* Zone 3: Sync Status, Theme Toggle, Account & Primary Action */}
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Sync Status Indicator */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (firebaseUser && isOnline) {
+                      flushSyncQueue(firebaseUser);
+                    } else {
+                      setWorkspace('security');
+                    }
+                  }}
+                  title={
+                    firebaseUser
+                      ? `Cloud status: ${syncLabelMap[syncStatus]}`
+                      : 'Sign in with Google to sync across devices'
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {syncStatus === 'offline' ? (
+                    <CloudOff className="w-3.5 h-3.5 text-amber-500" />
+                  ) : syncStatus === 'syncing' || syncStatus === 'saving' ? (
+                    <RefreshCw className="w-3.5 h-3.5 text-[var(--accent)] animate-spin" />
+                  ) : syncStatus === 'synced' || syncStatus === 'saved' ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  )}
+                  <span className="hidden sm:inline">{syncLabelMap[syncStatus]}</span>
+                </button>
+
+                {/* Dark / Light Mode Toggle */}
+                <button
+                  type="button"
+                  onClick={handleToggleTheme}
+                  title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                  className="p-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                  aria-label="Toggle color theme"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-3.5 h-3.5" />
+                  ) : (
+                    <Moon className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {/* Account Profile Trigger */}
+                <button
+                  type="button"
+                  onClick={() => setWorkspace('security')}
+                  title={
+                    cloudProfile
+                      ? `${cloudProfile.displayName || cloudProfile.email} — Account & Security`
+                      : 'Sign in with Google / Account Settings'
+                  }
+                  className="p-1 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {cloudProfile?.photoUrl ? (
+                    <img
+                      src={cloudProfile.photoUrl}
+                      alt={cloudProfile.displayName || 'Account'}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-md object-cover"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-md bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--accent-text)]">
+                      <UserIcon className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                </button>
+
                 {workspace === 'split' && (
                   <button
                     type="button"
@@ -563,12 +1126,13 @@ export default function App() {
                       setPrimaryDocId(secondaryDocId);
                       setSecondaryDocId(temp);
                     }}
-                    className="px-3 py-1.5 rounded-lg border border-white/10 hover:border-[#5FB388]/50 text-xs text-[#EEF3F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] hover:border-[var(--accent)] text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
-                    <ArrowLeftRight className="w-3.5 h-3.5 text-[#5FB388]" />
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--accent)]" />
                     <span className="hidden lg:inline">Swap Panes</span>
                   </button>
                 )}
+
                 <button
                   type="button"
                   onClick={() =>
@@ -577,13 +1141,30 @@ export default function App() {
                       activeFolderFilter
                     )
                   }
-                  className="px-3.5 py-1.5 rounded-lg bg-[#5FB388] hover:bg-[#74C69D] text-[#0F1412] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <FilePlus2 className="w-3.5 h-3.5" />
                   <span>New Note</span>
                 </button>
               </div>
             </header>
+          )}
+
+          {noticeBanner && (
+            <div className="px-5 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                <span>{noticeBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNoticeBanner(null)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
 
           {/* Active Workspace Viewport */}
@@ -638,12 +1219,15 @@ export default function App() {
                 preferences={vaultData.preferences}
                 isFocusMode={isFocusMode}
                 onUpdateDocument={handleUpdateDocument}
-                onUpdatePreferences={(patch: Partial<EditorPreferences>) =>
+                onUpdatePreferences={(patch: Partial<EditorPreferences>) => {
                   setVaultData((prev) => ({
                     ...prev,
                     preferences: { ...prev.preferences, ...patch },
-                  }))
-                }
+                  }));
+                  enqueueQueueUpdate((q) => {
+                    q.settingsDirty = true;
+                  });
+                }}
                 onSelectDocument={(id) => setPrimaryDocId(id)}
                 onToggleSplit={() => setWorkspace('split')}
                 onToggleFocusMode={() => setIsFocusMode((p) => !p)}
@@ -651,11 +1235,11 @@ export default function App() {
               />
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-                <p className="text-sm text-[#95A89E]">No manuscripts open yet.</p>
+                <p className="text-sm text-[var(--text-secondary)]">No manuscripts open yet.</p>
                 <button
                   type="button"
                   onClick={() => handleCreateDocument('stories')}
-                  className="px-4 py-2 rounded-lg bg-[#5FB388] text-[#0F1412] text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer"
                 >
                   Create First Manuscript
                 </button>
@@ -664,7 +1248,7 @@ export default function App() {
 
           {workspace === 'split' &&
             (primaryDoc && secondaryDoc ? (
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.08] overflow-hidden">
+              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)] overflow-hidden">
                 <RichTextEditorPane
                   doc={primaryDoc}
                   allDocuments={vaultData.documents}
@@ -674,12 +1258,15 @@ export default function App() {
                   isSplitMode
                   paneLabel="Pane A"
                   onUpdateDocument={handleUpdateDocument}
-                  onUpdatePreferences={(patch) =>
+                  onUpdatePreferences={(patch) => {
                     setVaultData((prev) => ({
                       ...prev,
                       preferences: { ...prev.preferences, ...patch },
-                    }))
-                  }
+                    }));
+                    enqueueQueueUpdate((q) => {
+                      q.settingsDirty = true;
+                    });
+                  }}
                   onSelectDocument={(id) => setPrimaryDocId(id)}
                   onOpenInOtherPane={(id) => setSecondaryDocId(id)}
                   onToggleSplit={() => setWorkspace('editor')}
@@ -694,12 +1281,15 @@ export default function App() {
                   isSplitMode
                   paneLabel="Pane B"
                   onUpdateDocument={handleUpdateDocument}
-                  onUpdatePreferences={(patch) =>
+                  onUpdatePreferences={(patch) => {
                     setVaultData((prev) => ({
                       ...prev,
                       preferences: { ...prev.preferences, ...patch },
-                    }))
-                  }
+                    }));
+                    enqueueQueueUpdate((q) => {
+                      q.settingsDirty = true;
+                    });
+                  }}
                   onSelectDocument={(id) => setSecondaryDocId(id)}
                   onOpenInOtherPane={(id) => setPrimaryDocId(id)}
                   onClosePane={() => setWorkspace('editor')}
@@ -708,13 +1298,13 @@ export default function App() {
               </div>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-                <p className="text-sm text-[#95A89E]">
+                <p className="text-sm text-[var(--text-secondary)]">
                   Create at least one note or chapter to use the Split Editor.
                 </p>
                 <button
                   type="button"
                   onClick={() => handleCreateDocument('stories')}
-                  className="px-4 py-2 rounded-lg bg-[#5FB388] text-[#0F1412] text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer"
                 >
                   Create Note
                 </button>
@@ -741,6 +1331,7 @@ export default function App() {
               documents={vaultData.documents}
               stories={vaultData.stories}
               showPrivateFolders={showPrivateFolders}
+              theme={theme}
               onOpenDocument={(id) => handleOpenDocument(id, false)}
               onOpenSplit={(id) => handleOpenDocument(id, true)}
               onOpenStory={(storyId) => {
@@ -755,6 +1346,36 @@ export default function App() {
               vaultData={vaultData}
               securityMeta={securityMeta}
               showPrivateFolders={showPrivateFolders}
+              cloudUser={cloudProfile}
+              sessions={sessions}
+              syncStatus={syncStatus}
+              isSigningInGoogle={isSigningInGoogle}
+              hasLocalMigrationCandidate={Boolean(
+                firebaseUser && hasUserLocalContent(loadPlainVault() || vaultData)
+              )}
+              onGoogleSignIn={handleGoogleSignIn}
+              onGoogleSignOut={handleGoogleSignOut}
+              onSyncNow={async () => {
+                if (!firebaseUser) return;
+                await flushSyncQueue(firebaseUser);
+                const latest = await pullCloudVault(firebaseUser);
+                setVaultData(latest.vault);
+                setTheme(latest.theme);
+                setCloudProfile((prev) =>
+                  prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
+                );
+                const updatedSessions = await heartbeatSession(firebaseUser);
+                setSessions(updatedSessions);
+              }}
+              onOpenMigration={() => {
+                setMigrationVault(loadPlainVault() || vaultData);
+                setIsMigrationOpen(true);
+              }}
+              onRevokeSession={async (sessionId) => {
+                if (!firebaseUser) return;
+                const nextSessions = await revokeSession(firebaseUser, sessionId);
+                setSessions(nextSessions);
+              }}
               onEnableEncryption={async (masterPassword, pin) => {
                 const res = await enableVaultEncryption(
                   vaultData,
@@ -794,20 +1415,36 @@ export default function App() {
                   saveSecurityMeta(updatedMeta);
                   setSecurityMeta(updatedMeta);
                 }
+                enqueueQueueUpdate((q) => {
+                  q.settingsDirty = true;
+                });
               }}
               onLockNow={lockVault}
               onToggleFolderPrivacy={(folderId) => {
+                const changedDocIds: string[] = [];
+                const baseTimes: Record<string, string> = {};
+
                 setVaultData((prev) => {
                   const nextFolders = prev.folders.map((f) =>
                     f.id === folderId ? { ...f, isPrivate: !f.isPrivate } : f
                   );
                   const toggled = nextFolders.find((f) => f.id === folderId);
-                  const nextDocs = prev.documents.map((d) =>
-                    d.folderId === folderId && toggled
-                      ? { ...d, isPrivate: toggled.isPrivate }
-                      : d
-                  );
+                  const nextDocs = prev.documents.map((d) => {
+                    if (d.folderId === folderId && toggled) {
+                      changedDocIds.push(d.id);
+                      baseTimes[d.id] = d.updatedAt;
+                      return { ...d, isPrivate: toggled.isPrivate, updatedAt: new Date().toISOString() };
+                    }
+                    return d;
+                  });
                   return { ...prev, folders: nextFolders, documents: nextDocs };
+                });
+
+                enqueueQueueUpdate((q) => {
+                  if (!q.dirtyFolderIds.includes(folderId)) q.dirtyFolderIds.push(folderId);
+                  changedDocIds.forEach((docId) => {
+                    if (!q.dirtyDocBaseTimes[docId]) q.dirtyDocBaseTimes[docId] = baseTimes[docId];
+                  });
                 });
               }}
               onToggleShowPrivateFolders={() => setShowPrivateFolders((p) => !p)}
@@ -843,12 +1480,22 @@ export default function App() {
           onSaveIdea={handleSaveQuickIdea}
         />
 
+        {migrationVault && firebaseUser && (
+          <MigrationModal
+            isOpen={isMigrationOpen}
+            localVault={migrationVault}
+            userEmail={firebaseUser.email || ''}
+            onMigrate={handleRunMigration}
+            onSkip={handleSkipMigration}
+          />
+        )}
+
         {securityMeta?.encryptionEnabled && isFocusMode && (
           <button
             type="button"
             onClick={lockVault}
             title="Lock Vault"
-            className="fixed bottom-4 right-4 p-2.5 rounded-full bg-[#151C19] border border-white/10 text-[#95A89E] hover:text-[#74C69D] shadow-lg cursor-pointer"
+            className="fixed bottom-4 right-4 p-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--accent-text)] shadow-lg cursor-pointer"
           >
             <Lock className="w-4 h-4" />
           </button>

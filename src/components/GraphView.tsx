@@ -9,13 +9,19 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { CollectionType, StoryProject, VaultDocument } from '../types/vault';
+import type {
+  CollectionType,
+  StoryProject,
+  ThemeMode,
+  VaultDocument,
+} from '../types/vault';
 import { extractWikiLinks } from '../utils/textMetrics';
 
 interface GraphViewProps {
   documents: VaultDocument[];
   stories: StoryProject[];
   showPrivateFolders: boolean;
+  theme: ThemeMode;
   onOpenDocument: (docId: string) => void;
   onOpenSplit: (docId: string) => void;
   onOpenStory: (storyId: string) => void;
@@ -45,6 +51,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   documents,
   stories,
   showPrivateFolders,
+  theme,
   onOpenDocument,
   onOpenSplit,
   onOpenStory,
@@ -56,6 +63,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [zoom, setZoom] = useState(1);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const dragRef = useRef<{ id: string; startX: number; startY: number } | null>(null);
+
+  const isDark = theme === 'dark';
 
   const visibleDocs = useMemo(
     () => documents.filter((d) => showPrivateFolders || !d.isPrivate),
@@ -261,20 +270,27 @@ export const GraphView: React.FC<GraphViewProps> = ({
     }));
   };
 
+  const accentColor = isDark ? '#5FB388' : '#2D6A4F';
+  const accentTextColor = isDark ? '#74C69D' : '#1B4332';
+  const docFill = isDark ? '#EEF3F0' : '#18241E';
+  const charFill = isDark ? '#95A89E' : '#52796F';
+  const nodeStroke = isDark ? '#0F1412' : '#F4F7F4';
+  const labelFill = isDark ? '#BACAC1' : '#33463C';
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      <div className="px-6 py-3.5 bg-[#151C19] border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-6 py-3.5 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-editorial text-2xl font-semibold text-[#F2F7F4]">
+          <h1 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">
             Knowledge Graph
           </h1>
-          <p className="text-xs text-[#64786E]">
+          <p className="text-xs text-[var(--text-muted)]">
             Bidirectional [[wiki-links]], chapters, characters &amp; shared tags
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1 p-1 bg-[#0F1412] border border-white/[0.07] rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded-lg">
             {(['all', 'stories', 'poetry', 'ideas', 'journal'] as const).map((col) => (
               <button
                 key={col}
@@ -282,8 +298,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 onClick={() => setCollectionFilter(col)}
                 className={`px-2.5 py-1 text-xs rounded-md capitalize cursor-pointer whitespace-nowrap ${
                   collectionFilter === col
-                    ? 'bg-[#1C2521] text-[#74C69D] font-medium'
-                    : 'text-[#95A89E] hover:text-[#EEF3F0]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)] font-medium'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {col}
@@ -294,7 +310,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <select
             value={tagFilter}
             onChange={(e) => setTagFilter(e.target.value)}
-            className="bg-[#0F1412] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-[#EEF3F0] outline-none"
+            className="bg-[var(--bg-inset)] border border-[var(--border-strong)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
           >
             <option value="all">All Tags</option>
             {allTags.map((t) => (
@@ -304,21 +320,21 @@ export const GraphView: React.FC<GraphViewProps> = ({
             ))}
           </select>
 
-          <label className="flex items-center gap-1.5 text-xs text-[#95A89E] cursor-pointer px-2">
+          <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer px-2">
             <input
               type="checkbox"
               checked={includeCharacters}
               onChange={(e) => setIncludeCharacters(e.target.checked)}
-              className="accent-[#5FB388]"
+              className="accent-[var(--accent)]"
             />
             <span>Characters</span>
           </label>
 
-          <div className="flex items-center gap-1 border border-white/10 rounded-lg p-0.5 bg-[#0F1412]">
+          <div className="flex items-center gap-1 border border-[var(--border-strong)] rounded-lg p-0.5 bg-[var(--bg-inset)]">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.6, z - 0.15))}
-              className="p-1.5 text-[#95A89E] hover:text-[#EEF3F0] cursor-pointer"
+              className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               title="Zoom out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -326,7 +342,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="p-1.5 text-[#95A89E] hover:text-[#EEF3F0] cursor-pointer"
+              className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               title="Reset zoom"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -334,7 +350,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(1.6, z + 0.15))}
-              className="p-1.5 text-[#95A89E] hover:text-[#EEF3F0] cursor-pointer"
+              className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               title="Zoom in"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -344,11 +360,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
       </div>
 
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-        <div className="flex-1 bg-[#0F1412] relative overflow-hidden">
+        <div className="flex-1 bg-[var(--bg-canvas)] relative overflow-hidden">
           {nodes.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-2">
-              <p className="text-sm font-medium text-[#EEF3F0]">Knowledge Graph is Empty</p>
-              <p className="text-xs text-[#64786E] max-w-md">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Knowledge Graph is Empty
+              </p>
+              <p className="text-xs text-[var(--text-muted)] max-w-md">
                 As you create stories, chapters, notes, and [[wiki-links]], their connections will appear here automatically.
               </p>
             </div>
@@ -381,12 +399,18 @@ export const GraphView: React.FC<GraphViewProps> = ({
                       y2={b.y}
                       stroke={
                         isHighlighted
-                          ? '#5FB388'
+                          ? accentColor
                           : edge.reason === 'wiki'
-                          ? 'rgba(95, 179, 136, 0.35)'
+                          ? isDark
+                            ? 'rgba(95, 179, 136, 0.38)'
+                            : 'rgba(45, 106, 79, 0.40)'
                           : edge.reason === 'story'
-                          ? 'rgba(255, 255, 255, 0.14)'
-                          : 'rgba(255, 255, 255, 0.06)'
+                          ? isDark
+                            ? 'rgba(255, 255, 255, 0.16)'
+                            : 'rgba(24, 36, 30, 0.18)'
+                          : isDark
+                          ? 'rgba(255, 255, 255, 0.08)'
+                          : 'rgba(24, 36, 30, 0.10)'
                       }
                       strokeWidth={isHighlighted ? 1.8 : 1}
                       strokeDasharray={edge.reason === 'tag' ? '3 3' : undefined}
@@ -400,10 +424,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   const r = node.kind === 'story' ? 11 : node.kind === 'doc' ? 7.5 : 6;
                   const fill =
                     node.kind === 'story'
-                      ? '#5FB388'
+                      ? accentColor
                       : node.kind === 'character'
-                      ? '#95A89E'
-                      : '#EEF3F0';
+                      ? charFill
+                      : docFill;
 
                   return (
                     <g
@@ -420,16 +444,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
                         <circle
                           r={r + 6}
                           fill="none"
-                          stroke="#5FB388"
-                          strokeOpacity={0.5}
+                          stroke={accentColor}
+                          strokeOpacity={0.55}
                           strokeWidth={1.5}
                         />
                       )}
-                      <circle r={r} fill={fill} stroke="#0F1412" strokeWidth={2} />
+                      <circle r={r} fill={fill} stroke={nodeStroke} strokeWidth={2} />
                       <text
                         y={r + 14}
                         textAnchor="middle"
-                        fill={isSelected ? '#74C69D' : '#BACAC1'}
+                        fill={isSelected ? accentTextColor : labelFill}
                         fontSize="11"
                         fontFamily="'Plus Jakarta Sans', 'Noto Sans Bengali', sans-serif"
                       >
@@ -442,37 +466,37 @@ export const GraphView: React.FC<GraphViewProps> = ({
             </svg>
           )}
 
-          <div className="absolute bottom-4 left-4 bg-[#151C19]/90 border border-white/[0.08] rounded-lg px-3.5 py-2 flex items-center gap-4 text-[11px] text-[#95A89E]">
+          <div className="absolute bottom-4 left-4 bg-[var(--bg-surface)]/95 border border-[var(--border-hairline)] rounded-lg px-3.5 py-2 flex items-center gap-4 text-[11px] text-[var(--text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#5FB388]" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[var(--accent)]" />
               <span>Story World</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#EEF3F0]" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[var(--text-primary)]" />
               <span>Manuscript / Note</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#95A89E]" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[var(--text-secondary)]" />
               <span>Character</span>
             </span>
           </div>
         </div>
 
-        <aside className="w-full lg:w-80 shrink-0 bg-[#151C19] border-t lg:border-t-0 lg:border-l border-white/[0.07] p-5 overflow-y-auto space-y-5">
+        <aside className="w-full lg:w-80 shrink-0 bg-[var(--bg-surface)] border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] p-5 overflow-y-auto space-y-5">
           {selectedNode ? (
             <>
               <div className="space-y-1.5">
-                <div className="text-xs text-[#74C69D] capitalize flex items-center gap-1.5">
+                <div className="text-xs text-[var(--accent-text)] capitalize flex items-center gap-1.5">
                   {selectedNode.kind === 'story' && <BookOpen className="w-3.5 h-3.5" />}
                   {selectedNode.kind === 'doc' && <FileText className="w-3.5 h-3.5" />}
                   {selectedNode.kind === 'character' && <User className="w-3.5 h-3.5" />}
                   <span>{selectedNode.kind}</span>
                 </div>
-                <h2 className="font-editorial text-2xl font-semibold text-[#F2F7F4]">
+                <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">
                   {selectedNode.label}
                 </h2>
                 {selectedNode.tags.length > 0 && (
-                  <div className="text-xs text-[#95A89E]">
+                  <div className="text-xs text-[var(--text-secondary)]">
                     {selectedNode.tags.map((t) => `#${t}`).join(' · ')}
                   </div>
                 )}
@@ -484,7 +508,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenDocument(selectedNode.docId!)}
-                      className="px-3.5 py-2 rounded-lg bg-[#5FB388] text-[#0F1412] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <span>Open Manuscript</span>
                       <ArrowUpRight className="w-3.5 h-3.5" />
@@ -492,9 +516,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenSplit(selectedNode.docId!)}
-                      className="px-3 py-2 rounded-lg border border-white/10 hover:border-[#5FB388]/40 text-xs text-[#EEF3F0] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 rounded-lg border border-[var(--border-strong)] hover:border-[var(--accent)] text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Columns2 className="w-3.5 h-3.5 text-[#5FB388]" />
+                      <Columns2 className="w-3.5 h-3.5 text-[var(--accent)]" />
                       <span>Split</span>
                     </button>
                   </>
@@ -503,7 +527,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenStory(selectedNode.storyId!)}
-                    className="px-3.5 py-2 rounded-lg bg-[#5FB388] text-[#0F1412] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <span>Open in Story Studio</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
@@ -511,12 +535,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 )}
               </div>
 
-              <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
-                <div className="text-xs font-medium text-[#95A89E]">
+              <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
                   Connected Nodes ({connectedEdges.length})
                 </div>
                 {connectedEdges.length === 0 ? (
-                  <p className="text-xs text-[#64786E]">
+                  <p className="text-xs text-[var(--text-muted)]">
                     No direct connections yet. Insert [[Wiki Links]] or add tags to connect.
                   </p>
                 ) : (
@@ -531,10 +555,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                           key={`${otherId}-${i}`}
                           type="button"
                           onClick={() => setSelectedNodeId(other.id)}
-                          className="w-full text-left px-3 py-2 rounded-lg bg-[#0F1412] hover:bg-[#1C2521] border border-white/[0.06] flex items-center justify-between text-xs cursor-pointer"
+                          className="w-full text-left px-3 py-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-between text-xs cursor-pointer"
                         >
-                          <span className="text-[#EEF3F0] truncate">{other.label}</span>
-                          <span className="text-[11px] text-[#64786E] shrink-0">
+                          <span className="text-[var(--text-primary)] truncate">{other.label}</span>
+                          <span className="text-[11px] text-[var(--text-muted)] shrink-0">
                             {e.reason === 'wiki'
                               ? '[[link]]'
                               : e.reason === 'story'
@@ -550,8 +574,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
             </>
           ) : (
             <div className="h-full flex flex-col justify-center text-center space-y-2 py-12">
-              <p className="text-sm font-medium text-[#EEF3F0]">Select a Graph Node</p>
-              <p className="text-xs text-[#64786E]">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Select a Graph Node
+              </p>
+              <p className="text-xs text-[var(--text-muted)]">
                 Click or drag any node to inspect its bidirectional backlinks and open it directly in the editor.
               </p>
             </div>

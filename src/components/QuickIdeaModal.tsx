@@ -65,18 +65,20 @@ export const QuickIdeaModal: React.FC<QuickIdeaModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-[#151C19] border border-[#A7D7BE]/15 rounded-xl shadow-2xl overflow-hidden"
+        className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.07]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2.5">
-            <Lightbulb className="w-4 h-4 text-[#5FB388]" />
-            <h2 className="text-sm font-semibold text-[#EEF3F0]">Quick Idea Capture</h2>
+            <Lightbulb className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              Quick Idea Capture
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-[#64786E] hover:text-[#EEF3F0] transition-colors"
+            className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -91,7 +93,7 @@ export const QuickIdeaModal: React.FC<QuickIdeaModalProps> = ({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="হঠাৎ মাথায় আসা আইডিয়া বা গল্পের শিরোনাম..."
-              className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-sm text-[#EEF3F0] placeholder:text-[#64786E] outline-none"
+              className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
             />
           </div>
 
@@ -101,27 +103,29 @@ export const QuickIdeaModal: React.FC<QuickIdeaModalProps> = ({
               value={body}
               onChange={(e) => setBody(e.target.value)}
               placeholder="Write your plot spark, dialogue line, or [[Wiki Link]] in Bengali or English..."
-              className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-sm text-[#EEF3F0] placeholder:text-[#64786E] outline-none resize-none leading-relaxed"
+              className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-[#95A89E] mb-1.5">Tags</label>
+              <label className="block text-xs text-[var(--text-secondary)] mb-1.5">Tags</label>
               <input
                 type="text"
                 value={tagsText}
                 onChange={(e) => setTagsText(e.target.value)}
                 placeholder="thriller, bengali"
-                className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none"
+                className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs text-[#95A89E] mb-1.5">Attach to Story</label>
+              <label className="block text-xs text-[var(--text-secondary)] mb-1.5">
+                Attach to Story
+              </label>
               <select
                 value={attachStoryId}
                 onChange={(e) => setAttachStoryId(e.target.value)}
-                className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none"
+                className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
               >
                 <option value="">Standalone Idea</option>
                 {stories.map((s) => (
@@ -133,28 +137,28 @@ export const QuickIdeaModal: React.FC<QuickIdeaModalProps> = ({
             </div>
           </div>
 
-          <label className="flex items-center gap-2.5 text-xs text-[#95A89E] cursor-pointer pt-1">
+          <label className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
             <input
               type="checkbox"
               checked={convertToStory}
               onChange={(e) => setConvertToStory(e.target.checked)}
-              className="accent-[#5FB388] rounded"
+              className="accent-[var(--accent)] rounded"
             />
-            <Sparkles className="w-3.5 h-3.5 text-[#5FB388]" />
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>Convert immediately into a new Story Studio project</span>
           </label>
 
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/[0.07]">
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-[#95A89E] hover:text-[#EEF3F0]"
+              className="px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#5FB388] hover:bg-[#74C69D] text-[#0F1412] transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] transition-colors cursor-pointer"
             >
               Save to Vault
             </button>

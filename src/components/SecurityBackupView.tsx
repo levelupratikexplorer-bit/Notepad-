@@ -1,25 +1,49 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
+  CloudUpload,
   Download,
   KeyRound,
+  Laptop,
   Lock,
+  LogOut,
+  RefreshCw,
   Shield,
   ShieldAlert,
   Timer,
   Unlock,
   Upload,
 } from 'lucide-react';
-import type { Folder, VaultData, VaultSecurityMeta } from '../types/vault';
+import type {
+  CloudUserProfile,
+  DeviceSession,
+  Folder,
+  SyncStatus,
+  VaultData,
+  VaultSecurityMeta,
+} from '../types/vault';
+import { getOrCreateDeviceSessionId } from '../utils/cloudSync';
 import {
   exportEncryptedZipBackup,
   importEncryptedZipBackup,
 } from '../utils/exportDocuments';
+import { formatRelativeDate } from '../utils/textMetrics';
 
 interface SecurityBackupViewProps {
   vaultData: VaultData;
   securityMeta: VaultSecurityMeta | null;
   showPrivateFolders: boolean;
+  cloudUser: CloudUserProfile | null;
+  sessions: DeviceSession[];
+  syncStatus: SyncStatus;
+  isSigningInGoogle: boolean;
+  hasLocalMigrationCandidate: boolean;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onOpenMigration: () => void;
+  onRevokeSession: (sessionId: string) => Promise<void>;
   onEnableEncryption: (masterPassword: string, pin?: string) => Promise<void>;
   onChangeMasterPassword: (newMasterPassword: string) => Promise<void>;
   onDisableEncryption: () => Promise<void>;
@@ -31,10 +55,41 @@ interface SecurityBackupViewProps {
   onRestoreVault: (data: VaultData) => void;
 }
 
+const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+    />
+  </svg>
+);
+
 export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   vaultData,
   securityMeta,
   showPrivateFolders,
+  cloudUser,
+  sessions,
+  syncStatus,
+  isSigningInGoogle,
+  hasLocalMigrationCandidate,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onSyncNow,
+  onOpenMigration,
+  onRevokeSession,
   onEnableEncryption,
   onChangeMasterPassword,
   onDisableEncryption,
@@ -61,6 +116,7 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   const [busy, setBusy] = useState(false);
 
   const isEncrypted = Boolean(securityMeta?.encryptionEnabled);
+  const currentSessionId = getOrCreateDeviceSessionId();
 
   const handleEnableEncryption = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -207,23 +263,41 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
     }
   };
 
+  const handleCloudAction = async (fn: () => Promise<void>, successText?: string) => {
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      await fn();
+      if (successText) {
+        setStatusMessage({ type: 'success', text: successText });
+      }
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Cloud action failed.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto px-6 lg:px-10 py-8">
       <div className="max-w-5xl mx-auto space-y-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="font-editorial text-3xl font-semibold text-[#F2F7F4]">
-              Password Protection &amp; Encrypted Backup
+            <h1 className="font-editorial text-3xl font-semibold text-[var(--text-heading)]">
+              Account, Cloud Sync &amp; Vault Security
             </h1>
-            <p className="text-xs sm:text-sm text-[#95A89E] mt-1">
-              AES-256-GCM local payload encryption, PBKDF2-SHA256 key derivation, Quick PIN &amp; encrypted ZIP archives
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
+              Cross-device Google account sync, active sessions, AES-256-GCM vault lock &amp; encrypted ZIP recovery
             </p>
           </div>
           {isEncrypted && (
             <button
               type="button"
               onClick={onLockNow}
-              className="px-4 py-2 rounded-lg bg-[#5FB388] hover:bg-[#74C69D] text-[#0F1412] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>Lock Vault Now</span>
@@ -235,8 +309,8 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
           <div
             className={`p-4 rounded-xl border flex items-center gap-3 text-xs ${
               statusMessage.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-red-500/10 border-red-500/30 text-red-300'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-300'
             }`}
           >
             {statusMessage.type === 'success' ? (
@@ -248,19 +322,181 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
           </div>
         )}
 
+        {/* Section 0: Google Account & Cross-Device Cloud Sync */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Cloud className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Google Account &amp; Cloud Sync
+                </h2>
+              </div>
+              <span className="text-xs font-medium text-[var(--accent-text)] capitalize">
+                {cloudUser ? `Status: ${syncStatus}` : 'Not Connected'}
+              </span>
+            </div>
+
+            {cloudUser ? (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-4 flex-wrap p-4 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)]">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    {cloudUser.photoUrl ? (
+                      <img
+                        src={cloudUser.photoUrl}
+                        alt={cloudUser.displayName || 'Profile'}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-editorial text-xl font-semibold text-[var(--accent-text)] shrink-0">
+                        {(cloudUser.displayName || cloudUser.email || 'P').slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                        {cloudUser.displayName || "PRATIK'S PEN Writer"}
+                      </div>
+                      <div className="text-xs text-[var(--text-secondary)] truncate">
+                        {cloudUser.email}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        Connected Google Account ·{' '}
+                        {cloudUser.lastSyncAt
+                          ? `Last synced ${formatRelativeDate(cloudUser.lastSyncAt)}`
+                          : 'Ready to sync'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busy || syncStatus === 'syncing'}
+                    onClick={() => handleCloudAction(onSyncNow, 'Cloud vault synchronized.')}
+                    className="px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                    />
+                    <span>{syncStatus === 'syncing' ? 'Syncing...' : 'Sync Now'}</span>
+                  </button>
+
+                  {hasLocalMigrationCandidate && (
+                    <button
+                      type="button"
+                      onClick={onOpenMigration}
+                      className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <CloudUpload className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      <span>Migrate Local Data</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleCloudAction(onGoogleSignOut, 'Signed out of Google account.')}
+                    className="ml-auto px-3.5 py-2 rounded-lg border border-red-500/30 text-xs text-red-500 dark:text-red-300 hover:bg-red-500/10 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Log Out</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Connect your Google account to automatically synchronize all notes, stories, chapters, folders, preferences, and theme across desktop, laptop, and mobile devices.
+                </p>
+                <button
+                  type="button"
+                  disabled={isSigningInGoogle || busy}
+                  onClick={() => handleCloudAction(onGoogleSignIn)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-xs font-semibold inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50"
+                >
+                  <GoogleIcon className="w-4 h-4" />
+                  <span>
+                    {isSigningInGoogle ? 'Connecting Google Account...' : 'Continue with Google'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Active Device Sessions */}
+          <div className="lg:col-span-5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <Laptop className="w-4 h-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Active Device Sessions
+              </h2>
+            </div>
+
+            {!cloudUser ? (
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                Sign in with Google to view connected devices and manage active cloud sessions.
+              </p>
+            ) : sessions.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">No active sessions recorded yet.</p>
+            ) : (
+              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                {sessions.map((s) => {
+                  const isCurrent = s.id === currentSessionId;
+                  return (
+                    <div
+                      key={s.id}
+                      className="p-3 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)] flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                          {s.deviceLabel}
+                          {isCurrent && (
+                            <span className="ml-2 text-[11px] text-[var(--accent-text)]">
+                              (This device)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          Active {formatRelativeDate(s.lastActiveAt)}
+                        </div>
+                      </div>
+                      {!isCurrent && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCloudAction(
+                              () => onRevokeSession(s.id),
+                              'Device session revoked.'
+                            )
+                          }
+                          className="text-[11px] text-red-500 dark:text-red-300 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Section 1: Encryption & Master Password */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-[#151C19] border border-[#A7D7BE]/10 rounded-2xl p-6 space-y-5">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Shield className="w-4 h-4 text-[#5FB388]" />
-                <h2 className="text-sm font-semibold text-[#EEF3F0]">
-                  Master Password &amp; AES-256-GCM
+                <Shield className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Local Master Password &amp; AES-256-GCM
                 </h2>
               </div>
               <span
                 className={`text-xs font-medium ${
-                  isEncrypted ? 'text-[#74C69D]' : 'text-[#95A89E]'
+                  isEncrypted ? 'text-[var(--accent-text)]' : 'text-[var(--text-secondary)]'
                 }`}
               >
                 {isEncrypted ? 'Active' : 'Not Enabled'}
@@ -269,22 +505,22 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
 
             {!isEncrypted ? (
               <form onSubmit={handleEnableEncryption} className="space-y-3">
-                <p className="text-xs text-[#95A89E] leading-relaxed">
-                  Set a Master Password to encrypt every manuscript, story world, and character sheet at rest in your browser storage.
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Set a Master Password to lock and encrypt your manuscripts at rest on this device. Works seamlessly alongside Google Cloud Sync.
                 </p>
                 <input
                   type="password"
                   value={masterPass}
                   onChange={(e) => setMasterPass(e.target.value)}
                   placeholder="Master Password (min 6 characters)"
-                  className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-xs text-[#EEF3F0] outline-none"
+                  className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
                 />
                 <input
                   type="password"
                   value={confirmMaster}
                   onChange={(e) => setConfirmMaster(e.target.value)}
                   placeholder="Confirm Master Password"
-                  className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-xs text-[#EEF3F0] outline-none"
+                  className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
                 />
                 <input
                   type="password"
@@ -292,52 +528,57 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
                   value={initialPin}
                   onChange={(e) => setInitialPin(e.target.value)}
                   placeholder="Optional Quick PIN (4–6 digits)"
-                  className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-xs text-[#EEF3F0] outline-none"
+                  className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
                 />
                 <button
                   type="submit"
                   disabled={busy}
-                  className="w-full py-2.5 rounded-lg bg-[#5FB388] hover:bg-[#74C69D] text-[#0F1412] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full py-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {busy ? 'Encrypting Vault...' : 'Enable AES-256-GCM Encryption'}
                 </button>
               </form>
             ) : (
               <div className="space-y-4">
-                <p className="text-xs text-[#95A89E] leading-relaxed">
-                  Your Data Encryption Key is wrapped with PBKDF2-SHA256 (310,000 iterations). Five consecutive failed unlock attempts trigger a 30-second security lockout.
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Your local Data Encryption Key is wrapped with PBKDF2-SHA256 (310,000 iterations). Five consecutive failed unlock attempts trigger a 30-second security lockout.
                 </p>
-                <form onSubmit={handleChangeMaster} className="space-y-2.5 pt-2 border-t border-white/[0.07]">
-                  <div className="text-xs font-medium text-[#EEF3F0]">Change Master Password</div>
+                <form
+                  onSubmit={handleChangeMaster}
+                  className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]"
+                >
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Change Master Password
+                  </div>
                   <input
                     type="password"
                     value={newMasterPass}
                     onChange={(e) => setNewMasterPass(e.target.value)}
                     placeholder="New Master Password (min 6 chars)"
-                    className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none"
+                    className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
                   />
                   <input
                     type="password"
                     value={confirmNewMaster}
                     onChange={(e) => setConfirmNewMaster(e.target.value)}
                     placeholder="Confirm New Master Password"
-                    className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none"
+                    className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-[#1C2521] hover:bg-[#232f2a] border border-white/10 text-xs text-[#EEF3F0] font-medium cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] font-medium cursor-pointer"
                   >
                     Update Master Password
                   </button>
                 </form>
 
-                <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between">
-                  <span className="text-xs text-[#64786E]">Remove password protection</span>
+                <div className="pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between">
+                  <span className="text-xs text-[var(--text-muted)]">Remove password protection</span>
                   <button
                     type="button"
                     onClick={() => onDisableEncryption()}
-                    className="px-3 py-1.5 rounded-lg border border-red-500/30 text-xs text-red-300 hover:bg-red-500/10 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg border border-red-500/30 text-xs text-red-500 dark:text-red-300 hover:bg-red-500/10 inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Unlock className="w-3.5 h-3.5" />
                     <span>Disable Password</span>
@@ -348,23 +589,23 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
           </div>
 
           {/* Quick PIN & Auto-Lock */}
-          <div className="bg-[#151C19] border border-[#A7D7BE]/10 rounded-2xl p-6 space-y-5">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-5">
             <div className="flex items-center gap-2.5">
-              <KeyRound className="w-4 h-4 text-[#5FB388]" />
-              <h2 className="text-sm font-semibold text-[#EEF3F0]">
+              <KeyRound className="w-4 h-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Quick PIN &amp; Inactivity Auto-Lock
               </h2>
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-xs text-[#95A89E]">
-                <Timer className="w-3.5 h-3.5 text-[#5FB388]" />
+              <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                <Timer className="w-3.5 h-3.5 text-[var(--accent)]" />
                 <span>Inactivity Auto-Lock Timeout</span>
               </label>
               <select
                 value={vaultData.preferences.autoLockMinutes}
                 onChange={(e) => onUpdateAutoLock(Number(e.target.value))}
-                className="w-full bg-[#0F1412] border border-white/10 rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none focus:border-[#5FB388]"
+                className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               >
                 <option value={0}>Disabled (Manual lock only)</option>
                 <option value={1}>After 1 minute</option>
@@ -375,11 +616,14 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
             </div>
 
             {isEncrypted ? (
-              <form onSubmit={handleUpdatePin} className="space-y-3 pt-2 border-t border-white/[0.07]">
+              <form
+                onSubmit={handleUpdatePin}
+                className="space-y-3 pt-2 border-t border-[var(--border-hairline)]"
+              >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#95A89E]">
+                  <span className="text-[var(--text-secondary)]">
                     Quick PIN Status:{' '}
-                    <span className="text-[#EEF3F0]">
+                    <span className="text-[var(--text-primary)]">
                       {securityMeta?.pinEnabled ? 'Enabled' : 'Not set'}
                     </span>
                   </span>
@@ -387,7 +631,7 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdatePin(null)}
-                      className="text-red-300 hover:underline cursor-pointer"
+                      className="text-red-500 dark:text-red-300 hover:underline cursor-pointer"
                     >
                       Remove PIN
                     </button>
@@ -400,19 +644,19 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
                     value={newPin}
                     onChange={(e) => setNewPin(e.target.value)}
                     placeholder="New 4–6 digit PIN"
-                    className="flex-1 bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3 py-2 text-xs text-[#EEF3F0] outline-none"
+                    className="flex-1 bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-[#1C2521] hover:bg-[#232f2a] border border-white/10 text-xs text-[#EEF3F0] cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] cursor-pointer"
                   >
                     Save PIN
                   </button>
                 </div>
               </form>
             ) : (
-              <p className="text-xs text-[#64786E] pt-2 border-t border-white/[0.07]">
+              <p className="text-xs text-[var(--text-muted)] pt-2 border-t border-[var(--border-hairline)]">
                 Enable Master Password encryption first to configure Quick PIN unlock.
               </p>
             )}
@@ -420,18 +664,18 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
         </div>
 
         {/* Section 2: Private Folders */}
-        <div className="bg-[#151C19] border border-[#A7D7BE]/10 rounded-2xl p-6 space-y-4">
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#EEF3F0]">Private Folders</h2>
-              <p className="text-xs text-[#64786E] mt-0.5">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">Private Folders</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
                 Hide sensitive journals or private drafts from the main dashboard and graph view
               </p>
             </div>
             <button
               type="button"
               onClick={onToggleShowPrivateFolders}
-              className="px-3.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#EEF3F0] hover:border-[#5FB388]/50 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
             >
               {showPrivateFolders ? 'Hide Private Folders' : 'Reveal Private Folders'}
             </button>
@@ -441,13 +685,13 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
             {vaultData.folders.map((folder: Folder) => (
               <div
                 key={folder.id}
-                className="p-3.5 rounded-xl bg-[#0F1412] border border-white/[0.07] flex items-center justify-between gap-3"
+                className="p-3.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)] flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-[#EEF3F0] truncate">
+                  <div className="text-xs font-medium text-[var(--text-primary)] truncate">
                     {folder.name}
                   </div>
-                  <div className="text-[11px] text-[#64786E] capitalize">
+                  <div className="text-[11px] text-[var(--text-muted)] capitalize">
                     {folder.collection}
                   </div>
                 </div>
@@ -456,8 +700,8 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
                   onClick={() => onToggleFolderPrivacy(folder.id)}
                   className={`px-2.5 py-1 rounded text-[11px] cursor-pointer transition-colors ${
                     folder.isPrivate
-                      ? 'bg-[#5FB388]/15 text-[#74C69D]'
-                      : 'bg-[#1C2521] text-[#95A89E]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                   }`}
                 >
                   {folder.isPrivate ? 'Private' : 'Standard'}
@@ -467,32 +711,32 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
           </div>
         </div>
 
-        {/* Section 3: Encrypted ZIP Backup & Restore */}
+        {/* Section 3: Encrypted ZIP Backup & Recovery */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleExportZip}
-            className="bg-[#151C19] border border-[#A7D7BE]/10 rounded-2xl p-6 space-y-4"
+            className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-4"
           >
             <div className="flex items-center gap-2.5">
-              <Download className="w-4 h-4 text-[#5FB388]" />
-              <h2 className="text-sm font-semibold text-[#EEF3F0]">
-                Export Encrypted ZIP Backup
+              <Download className="w-4 h-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Export Encrypted Recovery Archive (.zip)
               </h2>
             </div>
-            <p className="text-xs text-[#95A89E] leading-relaxed">
-              Packages your entire vault (all Bengali/English manuscripts, Story Studio worlds, folders, and streak stats) into an AES-256-GCM encrypted `.zip` archive.
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Packages your entire vault (all Bengali/English manuscripts, Story Studio worlds, folders, and streak stats) into an AES-256-GCM encrypted `.zip` recovery archive.
             </p>
             <input
               type="password"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
               placeholder="Backup encryption passphrase..."
-              className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-xs text-[#EEF3F0] outline-none"
+              className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
             />
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-2.5 rounded-lg bg-[#5FB388] hover:bg-[#74C69D] text-[#0F1412] text-xs font-semibold cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               Download Encrypted .zip Archive
             </button>
@@ -500,34 +744,34 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
 
           <form
             onSubmit={handleRestoreZip}
-            className="bg-[#151C19] border border-[#A7D7BE]/10 rounded-2xl p-6 space-y-4"
+            className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-4"
           >
             <div className="flex items-center gap-2.5">
-              <Upload className="w-4 h-4 text-[#5FB388]" />
-              <h2 className="text-sm font-semibold text-[#EEF3F0]">
+              <Upload className="w-4 h-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Restore from Encrypted ZIP
               </h2>
             </div>
-            <p className="text-xs text-[#95A89E] leading-relaxed">
-              Select a previously exported PRATIK&apos;S PEN `.zip` archive and enter its passphrase to restore your library.
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Select a previously exported PRATIK&apos;S PEN `.zip` archive and enter its passphrase to recover or restore your library.
             </p>
             <input
               type="file"
               accept=".zip"
               onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
-              className="w-full text-xs text-[#95A89E] file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-[#1C2521] file:text-[#EEF3F0] hover:file:bg-[#24302b]"
+              className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-[var(--bg-elevated)] file:text-[var(--text-primary)] hover:file:bg-[var(--bg-elevated-hover)]"
             />
             <input
               type="password"
               value={restorePassword}
               onChange={(e) => setRestorePassword(e.target.value)}
               placeholder="Backup decryption passphrase..."
-              className="w-full bg-[#0F1412] border border-white/10 focus:border-[#5FB388] rounded-lg px-3.5 py-2.5 text-xs text-[#EEF3F0] outline-none"
+              className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
             />
             <button
               type="submit"
               disabled={!restoreFile || !restorePassword || busy}
-              className="w-full py-2.5 rounded-lg bg-[#1C2521] hover:bg-[#24302b] border border-white/10 text-xs text-[#EEF3F0] font-semibold cursor-pointer disabled:opacity-40"
+              className="w-full py-2.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] font-semibold cursor-pointer disabled:opacity-40"
             >
               Decrypt &amp; Restore Vault
             </button>

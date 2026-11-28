@@ -8,6 +8,39 @@ export type WorkspaceMode =
   | 'graph'
   | 'security';
 
+export type ThemeMode = 'dark' | 'light';
+
+export type SyncStatus =
+  | 'local'
+  | 'saving'
+  | 'saved'
+  | 'syncing'
+  | 'synced'
+  | 'offline'
+  | 'error';
+
+export interface CloudUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoUrl: string;
+  lastSyncAt: string | null;
+}
+
+export interface DeviceSession {
+  id: string;
+  deviceLabel: string;
+  userAgent: string;
+  lastActiveAt: string;
+  createdAt: string;
+}
+
+export interface ConflictRecord {
+  originalDocId: string;
+  conflictCopyId: string;
+  title: string;
+}
+
 export interface Folder {
   id: string;
   name: string;

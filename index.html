@@ -15,6 +15,18 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem('pratiks_pen_theme');
+          if (theme === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -22,7 +34,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#0F1412] text-[#EEF3F0] antialiased selection:bg-[#5FB388]/30 selection:text-[#EEF3F0]">
+  <body class="antialiased selection:bg-[#5FB388]/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

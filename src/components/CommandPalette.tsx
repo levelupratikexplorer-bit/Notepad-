@@ -143,33 +143,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-[#151C19] border border-[#A7D7BE]/15 rounded-xl shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/[0.07]">
-          <Search className="w-4 h-4 text-[#5FB388] shrink-0" />
+        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-[var(--border-hairline)]">
+          <Search className="w-4 h-4 text-[var(--accent)] shrink-0" />
           <input
             type="text"
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search manuscripts, Bengali/English prose, characters, #tags..."
-            className="flex-1 bg-transparent text-sm text-[#EEF3F0] placeholder:text-[#64786E] outline-none"
+            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-[#64786E] hover:text-[#EEF3F0] transition-colors"
+            className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
             aria-label="Close search"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="max-h-96 overflow-y-auto divide-y divide-white/[0.04]">
+        <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-hairline)]">
           {results.length === 0 ? (
-            <div className="py-12 text-center text-sm text-[#64786E]">
+            <div className="py-12 text-center text-sm text-[var(--text-muted)]">
               No matching manuscripts, characters, or tags found.
             </div>
           ) : (
@@ -180,20 +180,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   key={`${item.kind}-${item.id}`}
                   onMouseEnter={() => setActiveIndex(idx)}
                   className={`flex items-center justify-between gap-4 px-4 py-3 cursor-pointer transition-colors ${
-                    isActive ? 'bg-[#1C2521]' : 'hover:bg-[#1C2521]/60'
+                    isActive
+                      ? 'bg-[var(--bg-elevated)]'
+                      : 'hover:bg-[var(--bg-elevated)]/60'
                   }`}
                   onClick={() => activate(item, false)}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {item.kind === 'doc' && <FileText className="w-4 h-4 text-[#5FB388] shrink-0" />}
-                    {item.kind === 'story' && <BookOpen className="w-4 h-4 text-[#5FB388] shrink-0" />}
-                    {item.kind === 'character' && <User className="w-4 h-4 text-[#95A89E] shrink-0" />}
-                    {item.kind === 'tag' && <Hash className="w-4 h-4 text-[#95A89E] shrink-0" />}
+                    {item.kind === 'doc' && (
+                      <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                    )}
+                    {item.kind === 'story' && (
+                      <BookOpen className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                    )}
+                    {item.kind === 'character' && (
+                      <User className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                    )}
+                    {item.kind === 'tag' && (
+                      <Hash className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                    )}
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-[#EEF3F0] truncate">
+                      <div className="text-sm font-medium text-[var(--text-primary)] truncate">
                         {item.title}
                       </div>
-                      <div className="text-xs text-[#64786E] truncate">{item.meta}</div>
+                      <div className="text-xs text-[var(--text-muted)] truncate">{item.meta}</div>
                     </div>
                   </div>
                   {item.kind === 'doc' && (
@@ -203,7 +213,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         e.stopPropagation();
                         activate(item, true);
                       }}
-                      className="text-xs text-[#95A89E] hover:text-[#74C69D] px-2 py-1 rounded border border-white/[0.07] shrink-0 whitespace-nowrap"
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--accent-text)] px-2 py-1 rounded border border-[var(--border-hairline)] shrink-0 whitespace-nowrap"
                     >
                       Open Split
                     </button>
@@ -214,7 +224,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
 
-        <div className="px-4 py-2.5 bg-[#0F1412] border-t border-white/[0.07] flex items-center justify-between text-[11px] text-[#64786E]">
+        <div className="px-4 py-2.5 bg-[var(--bg-inset)] border-t border-[var(--border-hairline)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
           <span>Enter to open · Shift+Enter for split pane</span>
           <span>Esc to close</span>
         </div>
