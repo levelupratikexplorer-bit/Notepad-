@@ -19,7 +19,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
       const size = fig.getAttribute('data-size');
       const customW = Number(fig.getAttribute('data-width'));
       if (size === 'custom' && Number.isFinite(customW) && customW >= 100) {
-        fig.style.width = `${Math.round(customW)}px`;
+        if (fig.closest('.ink-image-row')) {
+          fig.style.flex = `${Math.round(customW)} 1 0`;
+        } else {
+          fig.style.width = `${Math.round(customW)}px`;
+        }
       }
       const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
       const attId = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');

@@ -249,6 +249,45 @@ export function sanitizeEditorHtml(html: string): string {
           continue;
         }
 
+        if (el.tagName === 'DIV' && (el.classList.contains('ink-image-row') || el.getAttribute('data-layout') === 'row')) {
+          walk(el);
+          // Keep only valid ink-image-block figures inside the horizontal row
+          for (const rowChild of Array.from(el.childNodes)) {
+            if (
+              !(rowChild instanceof HTMLElement) ||
+              rowChild.tagName !== 'FIGURE' ||
+              !rowChild.classList.contains('ink-image-block')
+            ) {
+              rowChild.parentNode?.removeChild(rowChild);
+            }
+          }
+          const figures = Array.from(el.children).filter(
+            (c): c is HTMLElement => c.tagName === 'FIGURE'
+          );
+          if (figures.length === 0) {
+            el.remove();
+            continue;
+          }
+          if (figures.length === 1) {
+            const sole = figures[0];
+            el.replaceWith(sole);
+            continue;
+          }
+          const rawRowAlign = el.getAttribute('data-align') || 'center';
+          const rowAlign = validAligns.has(rawRowAlign) ? rawRowAlign : 'center';
+          const rawRowSize = el.getAttribute('data-size') || '100';
+          const rowSize = new Set(['50', '75', '100']).has(rawRowSize) ? rawRowSize : '100';
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('class', 'ink-image-row');
+          el.setAttribute('data-layout', 'row');
+          el.setAttribute('data-align', rowAlign);
+          el.setAttribute('data-size', rowSize);
+          el.setAttribute('contenteditable', 'false');
+          continue;
+        }
+
         // Strip event handlers & unsafe attributes, keep only safe align style/class
         for (const attr of Array.from(el.attributes)) {
           const name = attr.name.toLowerCase();

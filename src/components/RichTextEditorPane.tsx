@@ -3,6 +3,8 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowLeft,
+  ArrowRight,
   Bold,
   Check,
   ChevronDown,
@@ -38,6 +40,7 @@ import {
   Trash2,
   Underline,
   Undo2,
+  Unlink,
   Upload,
   X,
 } from 'lucide-react';
@@ -102,6 +105,12 @@ interface ImageBlockMeta {
   align: ImageAlignMode;
   width?: number;
   caption: string;
+  inRow: boolean;
+  rowIndex: number;
+  rowCount: number;
+  rowAlign: ImageAlignMode;
+  rowSize: ImageDisplaySize;
+  canJoinAdjacent: boolean;
   rect: {
     top: number;
     left: number;
@@ -148,6 +157,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const selectedFigureRef = useRef<HTMLElement | null>(null);
   const hoveredFigureRef = useRef<HTMLElement | null>(null);
   const replaceTargetFigureRef = useRef<HTMLElement | null>(null);
+  const besideTargetFigureRef = useRef<HTMLElement | null>(null);
 
   const [title, setTitle] = useState(doc.title);
   const [subtitle, setSubtitle] = useState(doc.subtitle);
@@ -159,6 +169,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showWikiPicker, setShowWikiPicker] = useState(false);
   const [showImagePicker, setShowImagePicker] = useState(false);
+  const [isAddingBesideMode, setIsAddingBesideMode] = useState(false);
   const [newTag, setNewTag] = useState('');
 
   // Image upload, drag-drop, error & contextual toolbar states
@@ -214,6 +225,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   };
 
+  const isImageBlockOrRow = (el: Element | null): boolean =>
+    Boolean(
+      el instanceof HTMLElement &&
+        (el.classList.contains('ink-image-block') || el.classList.contains('ink-image-row'))
+    );
+
   const readFigureMeta = useCallback((figureEl: HTMLElement | null): ImageBlockMeta | null => {
     if (!figureEl || !canvasContainerRef.current || !figureEl.isConnected) return null;
     const attId = figureEl.getAttribute('data-att-id') || '';
@@ -227,6 +244,23 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const widthNum = Number(figureEl.getAttribute('data-width'));
     const captionEl = figureEl.querySelector('figcaption.ink-image-caption');
 
+    const rowEl = figureEl.parentElement?.classList.contains('ink-image-row')
+      ? figureEl.parentElement
+      : null;
+    const rowFigures = rowEl
+      ? Array.from(rowEl.children).filter(
+          (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+        )
+      : [];
+    const inRow = Boolean(rowEl && rowFigures.length >= 2);
+    const rowIndex = inRow ? rowFigures.indexOf(figureEl) : 0;
+    const rowAlign = (rowEl?.getAttribute('data-align') || 'center') as ImageAlignMode;
+    const rowSize = (rowEl?.getAttribute('data-size') || '100') as ImageDisplaySize;
+    const canJoinAdjacent =
+      !inRow &&
+      (isImageBlockOrRow(figureEl.previousElementSibling) ||
+        isImageBlockOrRow(figureEl.nextElementSibling));
+
     return {
       attId,
       size: sizeAttr,
@@ -234,6 +268,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       align: alignAttr,
       width: Number.isFinite(widthNum) && widthNum >= 100 ? widthNum : undefined,
       caption: captionEl?.textContent || '',
+      inRow,
+      rowIndex,
+      rowCount: rowFigures.length,
+      rowAlign,
+      rowSize,
+      canJoinAdjacent,
       rect: {
         top: figRect.top - containerRect.top,
         left: figRect.left - containerRect.left,
@@ -263,12 +303,23 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     figures.forEach((fig) => {
       const attId = fig.getAttribute('data-att-id');
       if (!attId) return;
+      const inRow = Boolean(fig.closest('.ink-image-row'));
       const sizeAttr = fig.getAttribute('data-size');
       const customWidth = Number(fig.getAttribute('data-width'));
-      if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 100) {
-        fig.style.width = `${Math.round(customWidth)}px`;
-      } else {
+      if (inRow) {
         fig.style.removeProperty('width');
+        if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 100) {
+          fig.style.flex = `${Math.round(customWidth)} 1 0`;
+        } else {
+          fig.style.removeProperty('flex');
+        }
+      } else {
+        fig.style.removeProperty('flex');
+        if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 100) {
+          fig.style.width = `${Math.round(customWidth)}px`;
+        } else {
+          fig.style.removeProperty('width');
+        }
       }
 
       const att = attachmentMap.get(attId);
@@ -459,6 +510,27 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     return figure;
   };
 
+  const createImageRowElement = (
+    figures: HTMLElement[],
+    align: ImageAlignMode = 'center',
+    size: ImageDisplaySize = '100'
+  ): HTMLElement => {
+    const row = document.createElement('div');
+    row.className = 'ink-image-row';
+    row.setAttribute('data-layout', 'row');
+    row.setAttribute('data-align', align);
+    row.setAttribute('data-size', size);
+    row.setAttribute('contenteditable', 'false');
+    figures.forEach((fig) => {
+      fig.setAttribute('data-align', 'center');
+      fig.removeAttribute('data-width');
+      fig.style.removeProperty('width');
+      fig.style.removeProperty('flex');
+      row.appendChild(fig);
+    });
+    return row;
+  };
+
   // Insert one or more image blocks cleanly between paragraphs at cursor/drop position
   const insertImageBlocksAtRange = (
     attsToInsert: VaultAttachment[],
@@ -485,13 +557,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
 
     const fragment = document.createDocumentFragment();
-    const insertedFigures = attsToInsert.map((att) => {
-      const fig = createImageFigureElement(att);
-      fragment.appendChild(fig);
-      return fig;
-    });
+    const insertedFigures = attsToInsert.map((att) => createImageFigureElement(att));
     const lastInsertedFigure: HTMLElement | null =
       insertedFigures[insertedFigures.length - 1] || null;
+    const insertedContainer: HTMLElement | null =
+      insertedFigures.length >= 2
+        ? createImageRowElement(insertedFigures, 'center', '100')
+        : lastInsertedFigure;
+    if (insertedContainer) {
+      fragment.appendChild(insertedContainer);
+    }
 
     if (!topBlock || !topBlock.parentNode) {
       root.appendChild(fragment);
@@ -500,13 +575,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       root.appendChild(trailingP);
     } else if (
       topBlock instanceof HTMLElement &&
-      topBlock.classList.contains('ink-image-block')
+      (topBlock.classList.contains('ink-image-block') ||
+        topBlock.classList.contains('ink-image-row'))
     ) {
       topBlock.after(fragment);
-      if (lastInsertedFigure && !lastInsertedFigure.nextSibling) {
+      if (insertedContainer && !insertedContainer.nextSibling) {
         const trailingP = document.createElement('p');
         trailingP.appendChild(document.createElement('br'));
-        lastInsertedFigure.after(trailingP);
+        insertedContainer.after(trailingP);
       }
     } else if (topBlock.nodeType === Node.TEXT_NODE) {
       // Bare text node directly under root
@@ -521,10 +597,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         // Empty paragraph: replace it cleanly with the image block(s) + trailing paragraph if needed
         const hadNextSibling = Boolean(topBlock.nextSibling);
         topBlock.replaceWith(fragment);
-        if (!hadNextSibling && lastInsertedFigure) {
+        if (!hadNextSibling && insertedContainer) {
           const trailingP = document.createElement('p');
           trailingP.appendChild(document.createElement('br'));
-          lastInsertedFigure.after(trailingP);
+          insertedContainer.after(trailingP);
         }
       } else {
         // Split non-empty paragraph at caret if in the middle, otherwise insert right after
@@ -542,10 +618,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           topBlock.before(fragment);
         } else if (!tailText) {
           topBlock.after(fragment);
-          if (!lastInsertedFigure?.nextSibling && lastInsertedFigure) {
+          if (!insertedContainer?.nextSibling && insertedContainer) {
             const trailingP = document.createElement('p');
             trailingP.appendChild(document.createElement('br'));
-            lastInsertedFigure.after(trailingP);
+            insertedContainer.after(trailingP);
           }
         } else {
           // Split block cleanly into before-text and after-text around the image(s)
@@ -560,13 +636,76 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           );
           afterBlock.appendChild(extracted);
           topBlock.after(fragment);
-          if (lastInsertedFigure) {
-            lastInsertedFigure.after(afterBlock);
+          if (insertedContainer) {
+            insertedContainer.after(afterBlock);
           }
         }
       }
     } else {
       root.appendChild(fragment);
+    }
+
+    hydrateEditorImages();
+    handleEditorInput();
+    if (lastInsertedFigure) {
+      selectFigure(lastInsertedFigure);
+      lastInsertedFigure.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+    }
+  };
+
+  // Insert one or more images horizontally beside an existing image (creating or expanding a row)
+  const insertImagesBesideFigure = (
+    targetFig: HTMLElement,
+    attsToInsert: VaultAttachment[],
+    position: 'before' | 'after' = 'after'
+  ) => {
+    if (!targetFig.isConnected || attsToInsert.length === 0) {
+      insertImageBlocksAtRange(attsToInsert);
+      return;
+    }
+
+    const newFigures = attsToInsert.map((att) => {
+      const f = createImageFigureElement(att);
+      f.setAttribute('data-align', 'center');
+      return f;
+    });
+    const lastInsertedFigure = newFigures[newFigures.length - 1] || null;
+    const existingRow = targetFig.parentElement?.classList.contains('ink-image-row')
+      ? targetFig.parentElement
+      : null;
+
+    if (existingRow) {
+      const frag = document.createDocumentFragment();
+      newFigures.forEach((f) => frag.appendChild(f));
+      if (position === 'before') {
+        targetFig.before(frag);
+      } else {
+        targetFig.after(frag);
+      }
+    } else {
+      const row = createImageRowElement([], 'center', '100');
+      targetFig.replaceWith(row);
+      targetFig.setAttribute('data-align', 'center');
+      targetFig.removeAttribute('data-width');
+      targetFig.style.removeProperty('width');
+      targetFig.style.removeProperty('flex');
+
+      if (position === 'before') {
+        newFigures.forEach((f) => row.appendChild(f));
+        row.appendChild(targetFig);
+      } else {
+        row.appendChild(targetFig);
+        newFigures.forEach((f) => row.appendChild(f));
+      }
+
+      if (!row.nextSibling) {
+        const trailingP = document.createElement('p');
+        trailingP.appendChild(document.createElement('br'));
+        row.after(trailingP);
+      }
     }
 
     hydrateEditorImages();
@@ -586,6 +725,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     options?: {
       dropRange?: Range | null;
       replaceTarget?: HTMLElement | null;
+      besideTarget?: HTMLElement | null;
+      besidePosition?: 'before' | 'after';
     }
   ) => {
     setImageError(null);
@@ -659,12 +800,21 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       hydrateEditorImages();
       handleEditorInput();
       selectFigure(fig);
+    } else if (options?.besideTarget && options.besideTarget.isConnected) {
+      insertImagesBesideFigure(
+        options.besideTarget,
+        processed,
+        options.besidePosition || 'after'
+      );
     } else {
       insertImageBlocksAtRange(processed, options?.dropRange);
     }
   };
 
   const handleReuseVaultAttachment = async (att: VaultAttachment) => {
+    const besideTarget = besideTargetFigureRef.current;
+    besideTargetFigureRef.current = null;
+    setIsAddingBesideMode(false);
     setShowImagePicker(false);
     setImageError(null);
     if (!att.noteIds.includes(doc.id)) {
@@ -672,7 +822,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         noteIds: [...att.noteIds, doc.id],
       });
     }
-    insertImageBlocksAtRange([att]);
+    if (besideTarget && besideTarget.isConnected) {
+      insertImagesBesideFigure(besideTarget, [att], 'after');
+    } else {
+      insertImageBlocksAtRange([att]);
+    }
   };
 
   const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -752,6 +906,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     setIsDraggingOver(false);
     if (files.length === 0) return;
     e.preventDefault();
+    const target = e.target as HTMLElement | null;
+    const dropFig = target?.closest('figure.ink-image-block') as HTMLElement | null;
+    if (dropFig && editorRef.current?.contains(dropFig)) {
+      const rect = dropFig.getBoundingClientRect();
+      const besidePosition = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+      void processAndInsertFiles(files, { besideTarget: dropFig, besidePosition });
+      return;
+    }
     const dropRange = getRangeFromPoint(e.clientX, e.clientY);
     void processAndInsertFiles(files, { dropRange });
   };
@@ -954,27 +1116,28 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       return;
     }
 
-    // Side-space click handling: when clicking the empty horizontal space beside a floated image
+    // Side-space click handling: when clicking the empty horizontal space beside a floated image or row
     if (root && target === root) {
-      const floatedFigures = Array.from(
+      const floatedBlocks = Array.from(
         root.querySelectorAll<HTMLElement>(
-          "figure.ink-image-block[data-align='left'], figure.ink-image-block[data-align='right']"
+          "figure.ink-image-block[data-align='left'], figure.ink-image-block[data-align='right'], div.ink-image-row[data-align='left'], div.ink-image-row[data-align='right']"
         )
-      );
-      const adjacentFig = floatedFigures.find((fig) => {
-        if (fig.getAttribute('data-size') === '100') return false;
-        const rect = fig.getBoundingClientRect();
-        const align = fig.getAttribute('data-align');
+      ).filter((el) => !el.parentElement?.classList.contains('ink-image-row'));
+
+      const adjacentBlock = floatedBlocks.find((blk) => {
+        if (blk.getAttribute('data-size') === '100') return false;
+        const rect = blk.getBoundingClientRect();
+        const align = blk.getAttribute('data-align');
         const withinY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
         if (!withinY) return false;
         return align === 'right' ? e.clientX < rect.left : e.clientX > rect.right;
       });
 
-      if (adjacentFig) {
-        // Find an existing wrapping text block following this floated figure closest to click Y
+      if (adjacentBlock) {
+        // Find an existing wrapping text block following this floated block closest to click Y
         let candidate: HTMLElement | null = null;
-        let sibling = adjacentFig.nextElementSibling as HTMLElement | null;
-        while (sibling && !sibling.classList.contains('ink-image-block')) {
+        let sibling = adjacentBlock.nextElementSibling as HTMLElement | null;
+        while (sibling && !isImageBlockOrRow(sibling)) {
           const sibRect = sibling.getBoundingClientRect();
           if (sibRect.top <= e.clientY + 10) {
             candidate = sibling;
@@ -986,7 +1149,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         }
 
         if (!candidate) {
-          const nextBlock = ensureTextBlockAfterFigure(adjacentFig);
+          const nextBlock = ensureTextBlockAfterFigure(adjacentBlock);
           placeCaretInBlock(nextBlock, false);
           handleEditorInput();
         } else {
@@ -1006,10 +1169,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         : null;
 
     if (selectedFig) {
+      const selectedAnchorBlock = selectedFig.parentElement?.classList.contains('ink-image-row')
+        ? selectedFig.parentElement
+        : selectedFig;
+
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         selectFigure(null);
-        const nextBlock = ensureTextBlockAfterFigure(selectedFig);
+        const nextBlock = ensureTextBlockAfterFigure(selectedAnchorBlock);
         placeCaretInBlock(nextBlock, !(nextBlock.textContent || '').trim());
         handleEditorInput();
         return;
@@ -1017,27 +1184,27 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         selectFigure(null);
-        const nextBlock = ensureTextBlockAfterFigure(selectedFig);
+        const nextBlock = ensureTextBlockAfterFigure(selectedAnchorBlock);
         placeCaretInBlock(nextBlock, false);
         return;
       }
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
         selectFigure(null);
-        const nextBlock = ensureTextBlockAfterFigure(selectedFig);
+        const nextBlock = ensureTextBlockAfterFigure(selectedAnchorBlock);
         placeCaretInBlock(nextBlock, false);
         return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault();
         selectFigure(null);
-        const prevEl = selectedFig.previousElementSibling as HTMLElement | null;
-        if (prevEl && !prevEl.classList.contains('ink-image-block')) {
+        const prevEl = selectedAnchorBlock.previousElementSibling as HTMLElement | null;
+        if (prevEl && !isImageBlockOrRow(prevEl)) {
           placeCaretInBlock(prevEl, true);
         } else {
           const p = document.createElement('p');
           p.appendChild(document.createElement('br'));
-          selectedFig.before(p);
+          selectedAnchorBlock.before(p);
           placeCaretInBlock(p, false);
           handleEditorInput();
         }
@@ -1045,19 +1212,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       }
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
-        const fallbackNext = selectedFig.nextElementSibling as HTMLElement | null;
-        const fallbackPrev = selectedFig.previousElementSibling as HTMLElement | null;
+        const fallbackNext = selectedAnchorBlock.nextElementSibling as HTMLElement | null;
+        const fallbackPrev = selectedAnchorBlock.previousElementSibling as HTMLElement | null;
         handleRemoveActiveImage();
-        if (fallbackNext && fallbackNext.isConnected) {
+        if (fallbackNext && fallbackNext.isConnected && !isImageBlockOrRow(fallbackNext)) {
           placeCaretInBlock(fallbackNext, false);
-        } else if (fallbackPrev && fallbackPrev.isConnected) {
+        } else if (fallbackPrev && fallbackPrev.isConnected && !isImageBlockOrRow(fallbackPrev)) {
           placeCaretInBlock(fallbackPrev, true);
         }
         return;
       }
     }
 
-    // Prevent Backspace at the very start of a paragraph from silently destroying a floated image right before it
+    // Prevent Backspace at the very start of a paragraph from silently destroying an image or row right before it
     if (e.key === 'Backspace') {
       const sel = window.getSelection();
       if (sel && sel.isCollapsed && sel.rangeCount > 0) {
@@ -1075,6 +1242,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             if (prevSib && prevSib.classList.contains('ink-image-block')) {
               e.preventDefault();
               selectFigure(prevSib);
+            } else if (prevSib && prevSib.classList.contains('ink-image-row')) {
+              const firstChildFig = prevSib.querySelector<HTMLElement>('figure.ink-image-block');
+              if (firstChildFig) {
+                e.preventDefault();
+                selectFigure(firstChildFig);
+              }
             }
           }
         }
@@ -1136,10 +1309,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
   const handleSetImageSize = (size: ImageDisplaySize) => {
     mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (rowEl && (size === '50' || size === '75' || size === '100')) {
+        rowEl.setAttribute('data-size', size);
+        return;
+      }
       fig.setAttribute('data-size', size);
       if (size !== 'custom') {
         fig.removeAttribute('data-width');
         fig.style.removeProperty('width');
+        fig.style.removeProperty('flex');
       }
     });
   };
@@ -1152,6 +1333,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
   const handleSetImageAlign = (align: ImageAlignMode) => {
     mutateActiveFigure((fig) => {
+      const rowEl = fig.parentElement?.classList.contains('ink-image-row')
+        ? fig.parentElement
+        : null;
+      if (rowEl) {
+        rowEl.setAttribute('data-align', align);
+        if ((align === 'left' || align === 'right') && rowEl.getAttribute('data-size') === '100') {
+          rowEl.setAttribute('data-size', '50');
+        }
+        return;
+      }
       fig.setAttribute('data-align', align);
       if ((align === 'left' || align === 'right') && fig.getAttribute('data-size') === '100') {
         fig.setAttribute('data-size', 'medium');
@@ -1159,6 +1350,116 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         fig.style.removeProperty('width');
       }
     });
+  };
+
+  const handleTriggerAddBeside = () => {
+    const fig = activeFigureEl;
+    if (!fig) return;
+    selectFigure(fig);
+    besideTargetFigureRef.current = fig;
+    setIsAddingBesideMode(true);
+    setShowWikiPicker(false);
+    setShowImagePicker(true);
+  };
+
+  const handleJoinWithAdjacentImage = () => {
+    const fig = activeFigureEl;
+    if (!fig || fig.parentElement?.classList.contains('ink-image-row')) return;
+    const next = fig.nextElementSibling;
+    const prev = fig.previousElementSibling;
+
+    if (next instanceof HTMLElement && next.classList.contains('ink-image-row')) {
+      fig.setAttribute('data-align', 'center');
+      fig.removeAttribute('data-width');
+      fig.style.removeProperty('width');
+      next.prepend(fig);
+    } else if (next instanceof HTMLElement && next.classList.contains('ink-image-block')) {
+      const row = createImageRowElement([], 'center', '100');
+      fig.replaceWith(row);
+      row.appendChild(fig);
+      row.appendChild(next);
+      fig.setAttribute('data-align', 'center');
+      fig.removeAttribute('data-width');
+      fig.style.removeProperty('width');
+      next.setAttribute('data-align', 'center');
+      next.removeAttribute('data-width');
+      next.style.removeProperty('width');
+    } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-row')) {
+      fig.setAttribute('data-align', 'center');
+      fig.removeAttribute('data-width');
+      fig.style.removeProperty('width');
+      prev.appendChild(fig);
+    } else if (prev instanceof HTMLElement && prev.classList.contains('ink-image-block')) {
+      const row = createImageRowElement([], 'center', '100');
+      prev.replaceWith(row);
+      row.appendChild(prev);
+      row.appendChild(fig);
+      prev.setAttribute('data-align', 'center');
+      prev.removeAttribute('data-width');
+      prev.style.removeProperty('width');
+      fig.setAttribute('data-align', 'center');
+      fig.removeAttribute('data-width');
+      fig.style.removeProperty('width');
+    } else {
+      return;
+    }
+
+    hydrateEditorImages();
+    handleEditorInput();
+    selectFigure(fig);
+  };
+
+  const handleMoveFigureInRow = (direction: -1 | 1) => {
+    const fig = activeFigureEl;
+    const row = fig?.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+    if (!fig || !row) return;
+    if (direction === -1 && fig.previousElementSibling) {
+      fig.previousElementSibling.before(fig);
+    } else if (direction === 1 && fig.nextElementSibling) {
+      fig.nextElementSibling.after(fig);
+    } else {
+      return;
+    }
+    hydrateEditorImages();
+    handleEditorInput();
+    selectFigure(fig);
+  };
+
+  const handleUngroupRow = () => {
+    const fig = activeFigureEl;
+    const row = fig?.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+    if (!fig || !row) return;
+    const figures = Array.from(row.children).filter(
+      (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+    );
+    if (figures.length === 0) return;
+
+    const rowAlign = (row.getAttribute('data-align') || 'right') as ImageAlignMode;
+    const targetAlign: ImageAlignMode = rowAlign === 'left' ? 'left' : 'right';
+    const frag = document.createDocumentFragment();
+    figures.forEach((childFig) => {
+      childFig.setAttribute('data-align', targetAlign);
+      childFig.setAttribute('data-size', 'medium');
+      childFig.removeAttribute('data-width');
+      childFig.style.removeProperty('width');
+      childFig.style.removeProperty('flex');
+      frag.appendChild(childFig);
+    });
+    const hadNext = Boolean(row.nextSibling);
+    row.replaceWith(frag);
+    const lastFig = figures[figures.length - 1];
+    if (!hadNext && lastFig) {
+      const trailingP = document.createElement('p');
+      trailingP.appendChild(document.createElement('br'));
+      lastFig.after(trailingP);
+    }
+    hydrateEditorImages();
+    handleEditorInput();
+    selectFigure(fig);
   };
 
   const handleSaveCaption = (value: string) => {
@@ -1190,12 +1491,36 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const handleRemoveActiveImage = () => {
     const fig = activeFigureEl;
     if (!fig) return;
+    const parentRow = fig.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+
     if (selectedFigureRef.current === fig) selectFigure(null);
     if (hoveredFigureRef.current === fig) {
       hoveredFigureRef.current = null;
       setHoveredMeta(null);
     }
     fig.remove();
+
+    if (parentRow) {
+      const remaining = Array.from(parentRow.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+      );
+      if (remaining.length === 0) {
+        parentRow.remove();
+      } else if (remaining.length === 1) {
+        const sole = remaining[0];
+        const rowAlign = (parentRow.getAttribute('data-align') || 'right') as ImageAlignMode;
+        sole.setAttribute('data-align', rowAlign === 'left' ? 'left' : 'right');
+        sole.setAttribute('data-size', 'medium');
+        sole.removeAttribute('data-width');
+        sole.style.removeProperty('width');
+        sole.style.removeProperty('flex');
+        parentRow.replaceWith(sole);
+      }
+    }
+
+    hydrateEditorImages();
     handleEditorInput();
   };
 
@@ -1228,18 +1553,22 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
     const startX = e.clientX;
     const startWidth = fig.getBoundingClientRect().width;
+    const inRow = Boolean(fig.parentElement?.classList.contains('ink-image-row'));
     const align = (fig.getAttribute('data-align') || 'right') as ImageAlignMode;
     const editorWidth = Math.max(240, editorRef.current.clientWidth);
-    const maxAllowedWidth =
-      align === 'center' ? editorWidth : Math.max(200, Math.round(editorWidth * 0.85));
+    const maxAllowedWidth = inRow
+      ? Math.max(220, Math.round(editorWidth * 0.75))
+      : align === 'center'
+        ? editorWidth
+        : Math.max(200, Math.round(editorWidth * 0.85));
 
     setResizingWidthPx(Math.round(startWidth));
 
     const onMove = (moveEv: PointerEvent) => {
       const rawDelta =
-        align === 'right'
+        !inRow && align === 'right'
           ? startX - moveEv.clientX
-          : align === 'center'
+          : !inRow && align === 'center'
             ? (moveEv.clientX - startX) * 2
             : moveEv.clientX - startX;
       const nextWidth = Math.round(
@@ -1247,7 +1576,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       );
       fig.setAttribute('data-size', 'custom');
       fig.setAttribute('data-width', String(nextWidth));
-      fig.style.width = `${nextWidth}px`;
+      if (inRow) {
+        fig.style.flex = `${nextWidth} 1 0`;
+      } else {
+        fig.style.width = `${nextWidth}px`;
+      }
       setResizingWidthPx(nextWidth);
       setSelectedMeta(readFigureMeta(fig));
     };
@@ -1278,9 +1611,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         onChange={(e) => {
           const files = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          const besideTarget = besideTargetFigureRef.current;
+          besideTargetFigureRef.current = null;
+          setIsAddingBesideMode(false);
           setShowImagePicker(false);
           if (files.length > 0) {
-            void processAndInsertFiles(files);
+            if (besideTarget && besideTarget.isConnected) {
+              void processAndInsertFiles(files, { besideTarget, besidePosition: 'after' });
+            } else {
+              void processAndInsertFiles(files);
+            }
           }
         }}
       />
@@ -1646,6 +1986,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             }}
             onClick={() => {
               setShowWikiPicker(false);
+              besideTargetFigureRef.current = null;
+              setIsAddingBesideMode(false);
               setShowImagePicker((prev) => !prev);
             }}
             title="Insert inline reference image (or drag & drop / paste)"
@@ -1664,17 +2006,39 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[var(--text-heading)] flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>Insert Inline Image</span>
+                  <span>
+                    {isAddingBesideMode ? 'Add Photo Side-by-Side' : 'Insert Inline Image'}
+                  </span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setShowImagePicker(false)}
+                  onClick={() => {
+                    besideTargetFigureRef.current = null;
+                    setIsAddingBesideMode(false);
+                    setShowImagePicker(false);
+                  }}
                   className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   aria-label="Close image picker"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              {isAddingBesideMode && (
+                <div className="px-2.5 py-1.5 rounded-md bg-[var(--accent-soft)] text-[11px] text-[var(--accent-text)] flex items-center justify-between">
+                  <span>Inserting horizontally beside selected photo</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      besideTargetFigureRef.current = null;
+                      setIsAddingBesideMode(false);
+                    }}
+                    className="underline ml-2 cursor-pointer"
+                  >
+                    Normal
+                  </button>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1686,7 +2050,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               </button>
 
               <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Tip: You can also drag &amp; drop multiple images or paste directly at your cursor.
+                Tip: Drop multiple images together or onto an existing photo to place them side-by-side.
               </div>
 
               <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
@@ -2047,7 +2411,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   left: `${Math.max(
                     0,
                     Math.min(
-                      (canvasContainerRef.current?.clientWidth || 720) - 410,
+                      (canvasContainerRef.current?.clientWidth || 720) - 480,
                       activeMeta.rect.left
                     )
                   )}px`,
@@ -2055,18 +2419,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 onMouseDown={(e) => e.preventDefault()}
                 className="no-print absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px] flex-wrap max-w-full"
               >
-                {/* 25% / 50% / 75% / 100% Width Presets */}
-                {(['25', '50', '75', '100'] as const).map((sz) => {
+                {/* Width Presets: Row Width (50/75/100%) when in a row, or 25/50/75/100% for standalone */}
+                {(activeMeta.inRow ? (['50', '75', '100'] as const) : (['25', '50', '75', '100'] as const)).map((sz) => {
+                  const currentSize = activeMeta.inRow ? activeMeta.rowSize : activeMeta.size;
                   const isActive =
-                    activeMeta.size === sz ||
-                    (sz === '25' && activeMeta.size === 'small') ||
-                    (sz === '75' && activeMeta.size === 'large');
+                    currentSize === sz ||
+                    (sz === '25' && currentSize === 'small') ||
+                    (sz === '75' && currentSize === 'large');
                   return (
                     <button
                       key={sz}
                       type="button"
                       onClick={() => handleSetImageSize(sz)}
-                      title={`Width ${sz}%`}
+                      title={activeMeta.inRow ? `Row width ${sz}%` : `Width ${sz}%`}
                       className={`px-1.5 py-1 rounded font-semibold transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -2108,43 +2473,118 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
                 <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
 
-                {/* Alignment & Float Wrap */}
+                {/* Alignment & Float Wrap (applies to row when inRow) */}
+                {(() => {
+                  const effectiveAlign = activeMeta.inRow ? activeMeta.rowAlign : activeMeta.align;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleSetImageAlign('left')}
+                        title={
+                          activeMeta.inRow
+                            ? 'Float Row Left (Text wraps right)'
+                            : 'Float Left (Text wraps right)'
+                        }
+                        className={`p-1 rounded transition-colors cursor-pointer ${
+                          effectiveAlign === 'left'
+                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <AlignLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetImageAlign('center')}
+                        title={
+                          activeMeta.inRow
+                            ? 'Center Row (No wrap)'
+                            : 'Center (No wrap)'
+                        }
+                        className={`p-1 rounded transition-colors cursor-pointer ${
+                          effectiveAlign === 'center'
+                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <AlignCenter className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetImageAlign('right')}
+                        title={
+                          activeMeta.inRow
+                            ? 'Float Row Right (Text wraps left)'
+                            : 'Float Right (Text wraps left)'
+                        }
+                        className={`p-1 rounded transition-colors cursor-pointer ${
+                          effectiveAlign === 'right'
+                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <AlignRight className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  );
+                })()}
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                {/* Side-by-Side Row Controls */}
                 <button
                   type="button"
-                  onClick={() => handleSetImageAlign('left')}
-                  title="Float Left (Text wraps right)"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    activeMeta.align === 'left'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
+                  onClick={handleTriggerAddBeside}
+                  title="Add photo side-by-side beside this image"
+                  className="px-1.5 py-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors inline-flex items-center gap-0.5 cursor-pointer"
                 >
-                  <AlignLeft className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
+                  <Columns2 className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetImageAlign('center')}
-                  title="Center (No wrap)"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    activeMeta.align === 'center'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <AlignCenter className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetImageAlign('right')}
-                  title="Float Right (Text wraps left)"
-                  className={`p-1 rounded transition-colors cursor-pointer ${
-                    activeMeta.align === 'right'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <AlignRight className="w-3.5 h-3.5" />
-                </button>
+
+                {activeMeta.canJoinAdjacent && (
+                  <button
+                    type="button"
+                    onClick={handleJoinWithAdjacentImage}
+                    title="Join adjacent image into side-by-side row"
+                    className="px-1.5 py-1 rounded text-[var(--accent-text)] bg-[var(--bg-elevated)] hover:brightness-110 transition-colors inline-flex items-center gap-1 font-medium cursor-pointer"
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>Join</span>
+                  </button>
+                )}
+
+                {activeMeta.inRow && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={activeMeta.rowIndex <= 0}
+                      onClick={() => handleMoveFigureInRow(-1)}
+                      title="Move photo left in row"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeMeta.rowIndex >= activeMeta.rowCount - 1}
+                      onClick={() => handleMoveFigureInRow(1)}
+                      title="Move photo right in row"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUngroupRow}
+                      title="Ungroup row into vertical images"
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
 
                 <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
 
@@ -2214,11 +2654,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               <div
                 data-image-toolbar="true"
                 onPointerDown={handleResizePointerDown}
-                title="Drag to resize image"
+                title={activeMeta.inRow ? 'Drag to adjust column ratio' : 'Drag to resize image'}
                 style={{
                   top: `${activeMeta.rect.top + Math.max(12, activeMeta.rect.height / 2 - 22)}px`,
                   left: `${
-                    activeMeta.align === 'right'
+                    !activeMeta.inRow && activeMeta.align === 'right'
                       ? activeMeta.rect.left - 7
                       : activeMeta.rect.left + activeMeta.rect.width - 7
                   }px`,

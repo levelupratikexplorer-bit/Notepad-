@@ -272,16 +272,102 @@
   max-width: 100%;
 }
 
-/* On narrow screens (<600px), stop floating and stack full-width centered */
+/* Side-by-Side Horizontal Image Row */
+.ink-editor-content div.ink-image-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 1.25rem 0;
+  clear: both;
+  width: 100%;
+  max-width: 100%;
+  user-select: none;
+}
+
+.ink-editor-content div.ink-image-row[data-align='left'] {
+  float: left;
+  clear: left;
+  width: 58%;
+  max-width: 58%;
+  margin: 0.3rem 20px 12px 0;
+}
+
+.ink-editor-content div.ink-image-row[data-align='right'] {
+  float: right;
+  clear: right;
+  width: 58%;
+  max-width: 58%;
+  margin: 0.3rem 0 12px 20px;
+}
+
+.ink-editor-content div.ink-image-row[data-align='center'] {
+  float: none;
+  clear: both;
+  margin: 1.25rem auto;
+}
+
+.ink-editor-content div.ink-image-row[data-size='50'] {
+  width: 50%;
+  max-width: 50%;
+}
+
+.ink-editor-content div.ink-image-row[data-size='75'] {
+  width: 75%;
+  max-width: 75%;
+}
+
+.ink-editor-content div.ink-image-row[data-size='100'] {
+  float: none !important;
+  clear: both !important;
+  width: 100%;
+  max-width: 100%;
+  margin: 1.25rem 0;
+}
+
+.ink-editor-content div.ink-image-row > figure.ink-image-block {
+  float: none !important;
+  clear: none !important;
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto !important;
+  max-width: none !important;
+  margin: 0 !important;
+}
+
+.ink-editor-content div.ink-image-row > figure.ink-image-block[data-size='25'],
+.ink-editor-content div.ink-image-row > figure.ink-image-block[data-size='small'] {
+  flex: 0.55 1 0;
+}
+
+.ink-editor-content div.ink-image-row > figure.ink-image-block[data-size='75'],
+.ink-editor-content div.ink-image-row > figure.ink-image-block[data-size='large'] {
+  flex: 1.55 1 0;
+}
+
+/* On narrow screens (<600px), stop floating and keep rows compact without overflow */
 @media screen and (max-width: 599px) {
   .ink-editor-content figure.ink-image-block[data-align='left'],
   .ink-editor-content figure.ink-image-block[data-align='right'],
-  .ink-editor-content figure.ink-image-block[data-align='center'] {
+  .ink-editor-content figure.ink-image-block[data-align='center'],
+  .ink-editor-content div.ink-image-row[data-align='left'],
+  .ink-editor-content div.ink-image-row[data-align='right'],
+  .ink-editor-content div.ink-image-row[data-align='center'] {
     float: none !important;
     clear: both !important;
     width: 100% !important;
     max-width: 100% !important;
     margin: 1rem auto !important;
+  }
+
+  .ink-editor-content div.ink-image-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .ink-editor-content div.ink-image-row > figure.ink-image-block {
+    flex: 1 1 130px;
   }
 }
 
