@@ -176,6 +176,108 @@
   cursor: pointer;
 }
 
+/* Inline Image Attachment Blocks */
+.ink-editor-content figure.ink-image-block {
+  position: relative;
+  display: block;
+  margin: 1.25rem auto;
+  max-width: 100%;
+  border-radius: 0.75rem;
+  border: 1.5px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  user-select: none;
+}
+
+.ink-editor-content figure.ink-image-block:hover {
+  border-color: var(--accent);
+}
+
+.ink-editor-content figure.ink-image-block.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ink-editor-content figure.ink-image-block[data-size='small'] {
+  width: min(290px, 100%);
+}
+
+.ink-editor-content figure.ink-image-block[data-size='medium'] {
+  width: min(520px, 100%);
+}
+
+.ink-editor-content figure.ink-image-block[data-size='large'] {
+  width: 100%;
+}
+
+.ink-editor-content figure.ink-image-block[data-size='custom'] {
+  max-width: 100%;
+}
+
+.ink-editor-content figure.ink-image-block[data-align='left'] {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.ink-editor-content figure.ink-image-block[data-align='center'] {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.ink-editor-content figure.ink-image-block[data-align='right'] {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.ink-editor-content figure.ink-image-block img {
+  display: block;
+  width: 100%;
+  background-color: var(--bg-inset);
+  cursor: zoom-in;
+}
+
+.ink-editor-content figure.ink-image-block[data-fit='fit'] img {
+  height: auto;
+  max-height: 540px;
+  object-fit: contain;
+}
+
+.ink-editor-content figure.ink-image-block[data-fit='crop'] img {
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+}
+
+.ink-editor-content figure.ink-image-block.is-missing img {
+  min-height: 140px;
+  opacity: 0.25;
+}
+
+.ink-editor-content figure.ink-image-block.is-missing::after {
+  content: 'Image unavailable locally · Sync or restore vault to reload';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.ink-editor-content figcaption.ink-image-caption {
+  padding: 0.55rem 0.85rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  background-color: var(--bg-surface);
+  border-top: 1px solid var(--border-hairline);
+  text-align: center;
+  user-select: text;
+}
+
 /* Print stylesheet for PDF manuscript export */
 @media print {
   body {
@@ -187,5 +289,16 @@
   }
   .print-only {
     display: block !important;
+  }
+  figure.ink-image-block {
+    break-inside: avoid;
+    border-color: #d1d5db !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+  figure.ink-image-block figcaption.ink-image-caption {
+    color: #4b5563 !important;
+    background: #ffffff !important;
+    border-top-color: #e5e7eb !important;
   }
 }

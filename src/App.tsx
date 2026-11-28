@@ -47,11 +47,20 @@ import type {
   StoryProject,
   SyncStatus,
   ThemeMode,
+  VaultAttachment,
   VaultData,
   VaultDocument,
   VaultSecurityMeta,
   WorkspaceMode,
 } from './types/vault';
+import {
+  deleteAttachmentFromStore,
+  extractAttachmentIdsFromHtml,
+  loadAttachmentsFromStore,
+  revokeAllCachedAttachmentUrls,
+  saveAllAttachmentsToStore,
+  saveAttachmentToStore,
+} from './utils/attachmentStore';
 import {
   applyThemeToDom,
   BackendUnavailableError,
@@ -103,25 +112,32 @@ function hasUserLocalContent(data: VaultData | null): boolean {
 function mergeCloudWithLocalUnsynced(
   cloudVault: VaultData,
   localVault: VaultData,
+  cloudAttachments: VaultAttachment[],
+  localAttachments: VaultAttachment[],
   deletedIds: DeletedCloudIds | undefined,
   queue: OfflineSyncQueue
 ): {
   merged: VaultData;
+  mergedAttachments: VaultAttachment[];
   extraFolders: Folder[];
   extraStories: StoryProject[];
   extraDocs: VaultDocument[];
+  extraAttachments: VaultAttachment[];
 } {
   const remoteDeletedDocs = new Set(deletedIds?.documents || []);
   const remoteDeletedStories = new Set(deletedIds?.stories || []);
   const remoteDeletedFolders = new Set(deletedIds?.folders || []);
+  const remoteDeletedAttachments = new Set(deletedIds?.attachments || []);
 
   const localDeletedDocs = new Set(queue.deletedDocumentIds);
   const localDeletedStories = new Set(queue.deletedStoryIds);
   const localDeletedFolders = new Set(queue.deletedFolderIds);
+  const localDeletedAttachments = new Set(queue.deletedAttachmentIds || []);
 
   const cloudDocIds = new Set(cloudVault.documents.map((d) => d.id));
   const cloudStoryIds = new Set(cloudVault.stories.map((s) => s.id));
   const cloudFolderIds = new Set(cloudVault.folders.map((f) => f.id));
+  const cloudAttachmentIds = new Set(cloudAttachments.map((a) => a.id));
 
   const extraDocs = localVault.documents.filter(
     (d) =>
@@ -141,6 +157,12 @@ function mergeCloudWithLocalUnsynced(
       !remoteDeletedFolders.has(f.id) &&
       !localDeletedFolders.has(f.id) &&
       (!DEFAULT_FOLDER_IDS.has(f.id) || cloudVault.folders.length === 0)
+  );
+  const extraAttachments = localAttachments.filter(
+    (a) =>
+      !cloudAttachmentIds.has(a.id) &&
+      !remoteDeletedAttachments.has(a.id) &&
+      !localDeletedAttachments.has(a.id)
   );
 
   // Also keep whichever version of a locally dirty document is newer
@@ -170,6 +192,23 @@ function mergeCloudWithLocalUnsynced(
     ...extraFolders,
   ];
 
+  const localAttById = new Map(localAttachments.map((a) => [a.id, a]));
+  const dirtyAttSet = new Set(queue.dirtyAttachmentIds || []);
+  const mergedAttachments = [
+    ...extraAttachments,
+    ...cloudAttachments
+      .filter((a) => !localDeletedAttachments.has(a.id))
+      .map((ca) => {
+        if (dirtyAttSet.has(ca.id)) {
+          const la = localAttById.get(ca.id);
+          if (la && new Date(la.updatedAt).getTime() >= new Date(ca.updatedAt).getTime()) {
+            return la;
+          }
+        }
+        return ca;
+      }),
+  ].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
   const mergedDailyWords: Record<string, number> = { ...localVault.stats.dailyWords };
   for (const [day, count] of Object.entries(cloudVault.stats.dailyWords)) {
     mergedDailyWords[day] = Math.max(mergedDailyWords[day] || 0, count);
@@ -190,9 +229,11 @@ function mergeCloudWithLocalUnsynced(
         dailyWords: mergedDailyWords,
       },
     },
+    mergedAttachments,
     extraFolders,
     extraStories,
     extraDocs,
+    extraAttachments,
   };
 }
 
@@ -247,6 +288,14 @@ export default function App() {
   const [isQuickIdeaOpen, setIsQuickIdeaOpen] = useState(false);
   const [printDoc, setPrintDoc] = useState<VaultDocument | null>(null);
 
+  const [attachments, setAttachments] = useState<VaultAttachment[]>([]);
+  const attachmentsRef = useRef<VaultAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
+  const dekRef = useRef<CryptoKey | null>(dek);
+  dekRef.current = dek;
+  const securityMetaRef = useRef<VaultSecurityMeta | null>(securityMeta);
+  securityMetaRef.current = securityMeta;
+
   const vaultDataRef = useRef<VaultData>(vaultData);
   vaultDataRef.current = vaultData;
   const themeRef = useRef<ThemeMode>(theme);
@@ -265,6 +314,29 @@ export default function App() {
     },
     []
   );
+
+  const commitAttachments = useCallback(
+    (updater: VaultAttachment[] | ((prev: VaultAttachment[]) => VaultAttachment[])): VaultAttachment[] => {
+      const next =
+        typeof updater === 'function' ? updater(attachmentsRef.current) : updater;
+      attachmentsRef.current = next;
+      setAttachments(next);
+      return next;
+    },
+    []
+  );
+
+  // Load plaintext IndexedDB attachments on startup if encryption is not enabled
+  useEffect(() => {
+    const meta = loadSecurityMeta();
+    if (!meta?.encryptionEnabled) {
+      loadAttachmentsFromStore(null, false)
+        .then((loaded) => {
+          commitAttachments(loaded);
+        })
+        .catch(console.error);
+    }
+  }, [commitAttachments]);
 
   // Apply theme class to <html>
   useEffect(() => {
@@ -384,6 +456,10 @@ export default function App() {
         const upsertFolders = snapshot.folders.filter((f) =>
           queue.dirtyFolderIds.includes(f.id)
         );
+        const dirtyAttSet = new Set(queue.dirtyAttachmentIds || []);
+        const upsertAttachments = attachmentsRef.current.filter((a) =>
+          dirtyAttSet.has(a.id)
+        );
 
         const res = await pushCloudSync(
           user,
@@ -394,6 +470,8 @@ export default function App() {
             deletedStoryIds: queue.deletedStoryIds,
             upsertDocuments,
             deletedDocumentIds: queue.deletedDocumentIds,
+            upsertAttachments,
+            deletedAttachmentIds: queue.deletedAttachmentIds || [],
             preferences: queue.settingsDirty ? snapshot.preferences : undefined,
             stats: queue.settingsDirty ? snapshot.stats : undefined,
             theme: queue.settingsDirty ? themeRef.current : undefined,
@@ -541,15 +619,30 @@ export default function App() {
 
         const cloud = await pullCloudVault(user);
         const currentQueue = loadOfflineQueue(user.uid);
-        const { merged, extraFolders, extraStories, extraDocs } =
-          mergeCloudWithLocalUnsynced(
-            cloud.vault,
-            vaultDataRef.current,
-            cloud.deletedIds,
-            currentQueue
-          );
+        const {
+          merged,
+          mergedAttachments,
+          extraFolders,
+          extraStories,
+          extraDocs,
+          extraAttachments,
+        } = mergeCloudWithLocalUnsynced(
+          cloud.vault,
+          vaultDataRef.current,
+          cloud.attachments,
+          attachmentsRef.current,
+          cloud.deletedIds,
+          currentQueue
+        );
 
         commitVaultData(merged);
+        commitAttachments(mergedAttachments);
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        if (!encEnabled || dekRef.current) {
+          await saveAllAttachmentsToStore(mergedAttachments, dekRef.current, encEnabled).catch(
+            console.error
+          );
+        }
         setTheme(cloud.theme);
         setCloudProfile((prev) =>
           prev ? { ...prev, lastSyncAt: cloud.lastSyncAt } : prev
@@ -562,7 +655,12 @@ export default function App() {
         }
 
         // If local device had unsynced items not yet in cloud, push them immediately
-        if (extraFolders.length || extraStories.length || extraDocs.length) {
+        if (
+          extraFolders.length ||
+          extraStories.length ||
+          extraDocs.length ||
+          extraAttachments.length
+        ) {
           const nextQueue = loadOfflineQueue(user.uid);
           extraFolders.forEach((f) => {
             if (!nextQueue.dirtyFolderIds.includes(f.id)) nextQueue.dirtyFolderIds.push(f.id);
@@ -573,6 +671,11 @@ export default function App() {
           extraDocs.forEach((d) => {
             if (!nextQueue.dirtyDocBaseTimes[d.id]) {
               nextQueue.dirtyDocBaseTimes[d.id] = d.updatedAt;
+            }
+          });
+          extraAttachments.forEach((a) => {
+            if (!nextQueue.dirtyAttachmentIds.includes(a.id)) {
+              nextQueue.dirtyAttachmentIds.push(a.id);
             }
           });
           saveOfflineQueue(user.uid, nextQueue);
@@ -594,7 +697,13 @@ export default function App() {
         }
       }
     },
-    [commitVaultData, flushSyncQueue, handleSessionRevoked, securityMeta?.encryptionEnabled]
+    [
+      commitVaultData,
+      commitAttachments,
+      flushSyncQueue,
+      handleSessionRevoked,
+      securityMeta?.encryptionEnabled,
+    ]
   );
 
   const pullAndHydrateCloudRef = useRef<((user: User) => Promise<void>) | null>(null);
@@ -617,13 +726,22 @@ export default function App() {
         const q = loadOfflineQueue(firebaseUser.uid);
         if (hasPendingQueueItems(q)) return;
 
-        const { merged } = mergeCloudWithLocalUnsynced(
+        const { merged, mergedAttachments } = mergeCloudWithLocalUnsynced(
           cloud.vault,
           vaultDataRef.current,
+          cloud.attachments,
+          attachmentsRef.current,
           cloud.deletedIds,
           q
         );
         commitVaultData(merged);
+        commitAttachments(mergedAttachments);
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        if (!encEnabled || dekRef.current) {
+          void saveAllAttachmentsToStore(mergedAttachments, dekRef.current, encEnabled).catch(
+            console.error
+          );
+        }
         setTheme(cloud.theme);
         setSyncError(null);
         setCloudProfile((prev) =>
@@ -646,17 +764,19 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [firebaseUser, isLocked, isMigrationOpen, commitVaultData, handleSessionRevoked]);
+  }, [firebaseUser, isLocked, isMigrationOpen, commitVaultData, commitAttachments, handleSessionRevoked]);
 
   const lockVault = useCallback(() => {
     if (!securityMeta?.encryptionEnabled) {
       setWorkspace('security');
       return;
     }
+    revokeAllCachedAttachmentUrls();
+    commitAttachments([]);
     setDek(null);
     setIsLocked(true);
     setIsFocusMode(false);
-  }, [securityMeta]);
+  }, [securityMeta, commitAttachments]);
 
   // Inactivity Auto-Lock timer
   useEffect(() => {
@@ -717,6 +837,7 @@ export default function App() {
       pin,
       vaultData.preferences.autoLockMinutes
     );
+    await saveAllAttachmentsToStore(attachmentsRef.current, res.dek, true);
     setDek(res.dek);
     setSecurityMeta(res.meta);
     setIsLocked(false);
@@ -725,8 +846,10 @@ export default function App() {
   const handleUnlock = async (credential: string, mode: 'master' | 'pin') => {
     try {
       const result = await unlockVaultWithCredential(credential, mode);
+      const loadedAttachments = await loadAttachmentsFromStore(result.dek, true);
       setDek(result.dek);
       commitVaultData(result.data);
+      commitAttachments(loadedAttachments);
       setSecurityMeta(result.meta);
       setIsLocked(false);
       if (result.data.documents[0]) setPrimaryDocId(result.data.documents[0].id);
@@ -738,7 +861,10 @@ export default function App() {
     }
   };
 
-  const handleRestoreBackup = async (restoredData: VaultData) => {
+  const handleRestoreBackup = async (
+    restoredData: VaultData,
+    restoredAttachments?: VaultAttachment[]
+  ) => {
     if (securityMeta?.encryptionEnabled && dek) {
       await saveEncryptedVault(dek, restoredData);
     } else if (securityMeta?.encryptionEnabled && !dek) {
@@ -747,6 +873,14 @@ export default function App() {
     } else {
       savePlainVault(restoredData);
     }
+
+    const nextAttachments = Array.isArray(restoredAttachments)
+      ? restoredAttachments
+      : attachmentsRef.current;
+    const useEncryption = Boolean(securityMeta?.encryptionEnabled && dek);
+    await saveAllAttachmentsToStore(nextAttachments, useEncryption ? dek : null, useEncryption);
+    commitAttachments(nextAttachments);
+
     commitVaultData(restoredData);
     setIsLocked(false);
     if (restoredData.documents[0]) setPrimaryDocId(restoredData.documents[0].id);
@@ -763,6 +897,9 @@ export default function App() {
         });
         restoredData.documents.forEach((d) => {
           if (!q.dirtyDocBaseTimes[d.id]) q.dirtyDocBaseTimes[d.id] = d.updatedAt;
+        });
+        nextAttachments.forEach((a) => {
+          if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
         });
         q.settingsDirty = true;
       }, 200);
@@ -888,18 +1025,106 @@ export default function App() {
     setWorkspace('editor');
   };
 
+  const handleAddAttachments = useCallback(
+    async (newAttachments: VaultAttachment[]) => {
+      if (newAttachments.length === 0) return;
+      const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+      for (const att of newAttachments) {
+        await saveAttachmentToStore(att, dekRef.current, encEnabled);
+      }
+      commitAttachments((prev) => {
+        const existingMap = new Map(prev.map((a) => [a.id, a]));
+        newAttachments.forEach((a) => existingMap.set(a.id, a));
+        return Array.from(existingMap.values()).sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+      });
+      enqueueQueueUpdate((q) => {
+        newAttachments.forEach((a) => {
+          if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
+          q.deletedAttachmentIds = q.deletedAttachmentIds.filter((id) => id !== a.id);
+        });
+      }, 450);
+    },
+    [commitAttachments, enqueueQueueUpdate]
+  );
+
+  const handleUpdateAttachment = useCallback(
+    async (attId: string, patch: Partial<VaultAttachment>) => {
+      let updatedTarget: VaultAttachment | null = null;
+      const nowIso = new Date().toISOString();
+      commitAttachments((prev) =>
+        prev.map((a) => {
+          if (a.id !== attId) return a;
+          updatedTarget = { ...a, ...patch, updatedAt: nowIso };
+          return updatedTarget;
+        })
+      );
+      if (updatedTarget) {
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        await saveAttachmentToStore(updatedTarget, dekRef.current, encEnabled);
+        enqueueQueueUpdate((q) => {
+          if (!q.dirtyAttachmentIds.includes(attId)) q.dirtyAttachmentIds.push(attId);
+        }, 450);
+      }
+    },
+    [commitAttachments, enqueueQueueUpdate]
+  );
+
   const handleDeleteDocument = (docId: string) => {
+    let remainingDocs: VaultDocument[] = [];
     commitVaultData((prev) => {
       const remaining = prev.documents.filter((d) => d.id !== docId);
+      remainingDocs = remaining;
       if (primaryDocId === docId) setPrimaryDocId(remaining[0]?.id || '');
       if (secondaryDocId === docId) setSecondaryDocId(remaining[0]?.id || '');
       return { ...prev, documents: remaining };
     });
+
+    // Clean up attachments only referenced by the deleted document
+    const stillReferencedIds = new Set<string>();
+    remainingDocs.forEach((d) => {
+      extractAttachmentIdsFromHtml(d.content).forEach((id) => stillReferencedIds.add(id));
+    });
+
+    const toDeleteAttIds: string[] = [];
+    const toUpdateAtts: VaultAttachment[] = [];
+    const nextAttachmentsList: VaultAttachment[] = [];
+    const nowIso = new Date().toISOString();
+
+    attachmentsRef.current.forEach((att) => {
+      const hasOtherRefs = stillReferencedIds.has(att.id);
+      const remainingNoteIds = att.noteIds.filter((nid) => nid !== docId);
+      if (!hasOtherRefs && remainingNoteIds.length === 0) {
+        toDeleteAttIds.push(att.id);
+      } else if (remainingNoteIds.length !== att.noteIds.length) {
+        const updated = { ...att, noteIds: remainingNoteIds, updatedAt: nowIso };
+        toUpdateAtts.push(updated);
+        nextAttachmentsList.push(updated);
+      } else {
+        nextAttachmentsList.push(att);
+      }
+    });
+
+    if (toDeleteAttIds.length > 0 || toUpdateAtts.length > 0) {
+      commitAttachments(nextAttachmentsList);
+      const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+      toDeleteAttIds.forEach((id) => void deleteAttachmentFromStore(id));
+      toUpdateAtts.forEach((att) => void saveAttachmentToStore(att, dekRef.current, encEnabled));
+    }
+
     enqueueQueueUpdate((q) => {
       delete q.dirtyDocBaseTimes[docId];
       if (!q.deletedDocumentIds.includes(docId)) {
         q.deletedDocumentIds.push(docId);
       }
+      toDeleteAttIds.forEach((aid) => {
+        q.dirtyAttachmentIds = q.dirtyAttachmentIds.filter((x) => x !== aid);
+        if (!q.deletedAttachmentIds.includes(aid)) q.deletedAttachmentIds.push(aid);
+      });
+      toUpdateAtts.forEach((att) => {
+        if (!q.dirtyAttachmentIds.includes(att.id)) q.dirtyAttachmentIds.push(att.id);
+      });
     }, 200);
   };
 
@@ -1086,9 +1311,21 @@ export default function App() {
       throw new Error('No cloud user or local vault data available for migration.');
     }
     try {
-      const res = await migrateLocalToCloud(firebaseUser, migrationVault, theme);
+      const res = await migrateLocalToCloud(
+        firebaseUser,
+        migrationVault,
+        theme,
+        attachmentsRef.current
+      );
       markUidMigrated(firebaseUser.uid);
       commitVaultData(res.vault);
+      commitAttachments(res.attachments);
+      const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+      if (!encEnabled || dekRef.current) {
+        await saveAllAttachmentsToStore(res.attachments, dekRef.current, encEnabled).catch(
+          console.error
+        );
+      }
       setTheme(res.theme);
       setSyncError(null);
       setCloudProfile((prev) =>
@@ -1123,6 +1360,15 @@ export default function App() {
         if (cloudHasData) {
           commitVaultData(cloud.vault);
           setTheme(cloud.theme);
+        }
+        if (cloud.attachments.length > 0) {
+          commitAttachments(cloud.attachments);
+          const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+          if (!encEnabled || dekRef.current) {
+            await saveAllAttachmentsToStore(cloud.attachments, dekRef.current, encEnabled).catch(
+              console.error
+            );
+          }
         }
         setSyncError(null);
         setCloudProfile((prev) =>
@@ -1454,9 +1700,13 @@ export default function App() {
                 allDocuments={vaultData.documents}
                 folders={vaultData.folders}
                 stories={vaultData.stories}
+                attachments={attachments}
+                showPrivateFolders={showPrivateFolders}
                 preferences={vaultData.preferences}
                 isFocusMode={isFocusMode}
                 onUpdateDocument={handleUpdateDocument}
+                onAddAttachments={handleAddAttachments}
+                onUpdateAttachment={handleUpdateAttachment}
                 onUpdatePreferences={(patch: Partial<EditorPreferences>) => {
                   commitVaultData((prev) => ({
                     ...prev,
@@ -1492,10 +1742,14 @@ export default function App() {
                   allDocuments={vaultData.documents}
                   folders={vaultData.folders}
                   stories={vaultData.stories}
+                  attachments={attachments}
+                  showPrivateFolders={showPrivateFolders}
                   preferences={vaultData.preferences}
                   isSplitMode
                   paneLabel="Pane A"
                   onUpdateDocument={handleUpdateDocument}
+                  onAddAttachments={handleAddAttachments}
+                  onUpdateAttachment={handleUpdateAttachment}
                   onUpdatePreferences={(patch) => {
                     commitVaultData((prev) => ({
                       ...prev,
@@ -1515,10 +1769,14 @@ export default function App() {
                   allDocuments={vaultData.documents}
                   folders={vaultData.folders}
                   stories={vaultData.stories}
+                  attachments={attachments}
+                  showPrivateFolders={showPrivateFolders}
                   preferences={vaultData.preferences}
                   isSplitMode
                   paneLabel="Pane B"
                   onUpdateDocument={handleUpdateDocument}
+                  onAddAttachments={handleAddAttachments}
+                  onUpdateAttachment={handleUpdateAttachment}
                   onUpdatePreferences={(patch) => {
                     commitVaultData((prev) => ({
                       ...prev,
@@ -1582,6 +1840,7 @@ export default function App() {
           {workspace === 'security' && (
             <SecurityBackupView
               vaultData={vaultData}
+              attachments={attachments}
               securityMeta={securityMeta}
               showPrivateFolders={showPrivateFolders}
               cloudUser={cloudProfile}
@@ -1601,21 +1860,43 @@ export default function App() {
                   await flushSyncQueue(firebaseUser);
                   const latest = await pullCloudVault(firebaseUser);
                   const currentQueue = loadOfflineQueue(firebaseUser.uid);
-                  const { merged, extraFolders, extraStories, extraDocs } =
-                    mergeCloudWithLocalUnsynced(
-                      latest.vault,
-                      vaultDataRef.current,
-                      latest.deletedIds,
-                      currentQueue
-                    );
+                  const {
+                    merged,
+                    mergedAttachments,
+                    extraFolders,
+                    extraStories,
+                    extraDocs,
+                    extraAttachments,
+                  } = mergeCloudWithLocalUnsynced(
+                    latest.vault,
+                    vaultDataRef.current,
+                    latest.attachments,
+                    attachmentsRef.current,
+                    latest.deletedIds,
+                    currentQueue
+                  );
 
                   commitVaultData(merged);
+                  commitAttachments(mergedAttachments);
+                  const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+                  if (!encEnabled || dekRef.current) {
+                    await saveAllAttachmentsToStore(
+                      mergedAttachments,
+                      dekRef.current,
+                      encEnabled
+                    ).catch(console.error);
+                  }
                   setTheme(latest.theme);
                   setCloudProfile((prev) =>
                     prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
                   );
 
-                  if (extraFolders.length || extraStories.length || extraDocs.length) {
+                  if (
+                    extraFolders.length ||
+                    extraStories.length ||
+                    extraDocs.length ||
+                    extraAttachments.length
+                  ) {
                     const nextQ = loadOfflineQueue(firebaseUser.uid);
                     extraFolders.forEach((f) => {
                       if (!nextQ.dirtyFolderIds.includes(f.id)) nextQ.dirtyFolderIds.push(f.id);
@@ -1626,6 +1907,11 @@ export default function App() {
                     extraDocs.forEach((d) => {
                       if (!nextQ.dirtyDocBaseTimes[d.id]) {
                         nextQ.dirtyDocBaseTimes[d.id] = d.updatedAt;
+                      }
+                    });
+                    extraAttachments.forEach((a) => {
+                      if (!nextQ.dirtyAttachmentIds.includes(a.id)) {
+                        nextQ.dirtyAttachmentIds.push(a.id);
                       }
                     });
                     saveOfflineQueue(firebaseUser.uid, nextQ);
@@ -1659,6 +1945,7 @@ export default function App() {
                   pin,
                   vaultData.preferences.autoLockMinutes
                 );
+                await saveAllAttachmentsToStore(attachmentsRef.current, res.dek, true);
                 setDek(res.dek);
                 setSecurityMeta(res.meta);
               }}
@@ -1673,6 +1960,7 @@ export default function App() {
               }}
               onDisableEncryption={async () => {
                 await disableVaultEncryption(vaultData);
+                await saveAllAttachmentsToStore(attachmentsRef.current, null, false);
                 setDek(null);
                 setSecurityMeta(null);
               }}
@@ -1783,7 +2071,7 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Printable Manuscript Overlay for PDF Export */}
-      <PrintSheet doc={printDoc} />
+      <PrintSheet doc={printDoc} attachments={attachments} />
     </>
   );
 }

@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
-import type { VaultData, VaultDocument } from '../types/vault';
+import type { VaultAttachment, VaultData, VaultDocument } from '../types/vault';
 import {
+  decryptJsonWithStandalonePassphrase,
   decryptWithStandalonePassphrase,
+  encryptJsonWithStandalonePassphrase,
   encryptWithStandalonePassphrase,
 } from './cryptoVault';
 import { htmlToPlainText } from './textMetrics';
@@ -119,24 +121,39 @@ export async function exportDocumentAsDocx(doc: VaultDocument) {
 }
 
 /**
- * Exports the entire INKVAULT as a password-encrypted .zip backup archive.
+ * Exports the entire PRATIK'S PEN vault and all image attachments as a password-encrypted .zip archive.
  */
-export async function exportEncryptedZipBackup(data: VaultData, backupPassphrase: string) {
+export async function exportEncryptedZipBackup(
+  data: VaultData,
+  backupPassphrase: string,
+  attachments: VaultAttachment[] = []
+) {
   const { salt, blob } = await encryptWithStandalonePassphrase(backupPassphrase, data);
+  const attEncrypted =
+    attachments.length > 0
+      ? await encryptJsonWithStandalonePassphrase(backupPassphrase, attachments)
+      : null;
   const zip = new JSZip();
 
   const manifest = {
     app: "PRATIK'S PEN",
-    formatVersion: 1,
+    formatVersion: 2,
     algorithm: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
     exportedAt: new Date().toISOString(),
     documentCount: data.documents.length,
     storyCount: data.stories.length,
+    attachmentCount: attachments.length,
   };
 
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
   zip.file('vault.enc.json', JSON.stringify({ salt, blob }, null, 2));
+  if (attEncrypted) {
+    zip.file(
+      'attachments.enc.json',
+      JSON.stringify({ salt: attEncrypted.salt, blob: attEncrypted.blob }, null, 2)
+    );
+  }
 
   const archive = await zip.generateAsync({ type: 'blob' });
   const dateTag = new Date().toISOString().slice(0, 10);
@@ -144,12 +161,12 @@ export async function exportEncryptedZipBackup(data: VaultData, backupPassphrase
 }
 
 /**
- * Restores an encrypted PRATIK'S PEN .zip backup archive using the backup passphrase.
+ * Restores an encrypted PRATIK'S PEN .zip backup archive (including image attachments if present).
  */
 export async function importEncryptedZipBackup(
   file: File,
   backupPassphrase: string
-): Promise<VaultData> {
+): Promise<{ vault: VaultData; attachments: VaultAttachment[] }> {
   const zip = await JSZip.loadAsync(file);
   const encFile = zip.file('vault.enc.json');
   if (!encFile) {
@@ -160,5 +177,29 @@ export async function importEncryptedZipBackup(
     salt: string;
     blob: { iv: string; ciphertext: string };
   };
-  return decryptWithStandalonePassphrase(backupPassphrase, parsed.salt, parsed.blob);
+  const vault = await decryptWithStandalonePassphrase(
+    backupPassphrase,
+    parsed.salt,
+    parsed.blob
+  );
+
+  let attachments: VaultAttachment[] = [];
+  const attFile = zip.file('attachments.enc.json');
+  if (attFile) {
+    const attRaw = await attFile.async('string');
+    const attParsed = JSON.parse(attRaw) as {
+      salt: string;
+      blob: { iv: string; ciphertext: string };
+    };
+    const decoded = await decryptJsonWithStandalonePassphrase<VaultAttachment[]>(
+      backupPassphrase,
+      attParsed.salt,
+      attParsed.blob
+    );
+    if (Array.isArray(decoded)) {
+      attachments = decoded;
+    }
+  }
+
+  return { vault, attachments };
 }

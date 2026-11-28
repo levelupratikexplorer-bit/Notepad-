@@ -11,7 +11,12 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import type { ThemeMode, VaultData, VaultSecurityMeta } from '../types/vault';
+import type {
+  ThemeMode,
+  VaultAttachment,
+  VaultData,
+  VaultSecurityMeta,
+} from '../types/vault';
 import { importEncryptedZipBackup } from '../utils/exportDocuments';
 
 interface VaultLockScreenProps {
@@ -25,7 +30,7 @@ interface VaultLockScreenProps {
   onContinueWithoutPassword?: () => void;
   onSetupPassword: (masterPassword: string, pin?: string) => Promise<void>;
   onUnlock: (credential: string, mode: 'master' | 'pin') => Promise<void>;
-  onRestoreBackup: (data: VaultData) => void;
+  onRestoreBackup: (data: VaultData, attachments?: VaultAttachment[]) => void;
 }
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -138,8 +143,8 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
     if (!backupFile || !backupPass) return;
     setError(null);
     try {
-      const data = await importEncryptedZipBackup(backupFile, backupPass);
-      onRestoreBackup(data);
+      const { vault, attachments } = await importEncryptedZipBackup(backupFile, backupPass);
+      onRestoreBackup(vault, attachments);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to decrypt backup archive.');
     }

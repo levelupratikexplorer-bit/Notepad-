@@ -384,6 +384,90 @@
         "createdAt",
         "lastActiveAt"
       ]
+    },
+    "VaultAttachment": {
+      "title": "VaultAttachment",
+      "description": "Optimized inline image attachment and thumbnail associated with user notes.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 650000
+        },
+        "thumbnailDataUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "noteIds": {
+          "type": "array"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "clientId",
+        "name",
+        "mimeType",
+        "width",
+        "height",
+        "sizeBytes",
+        "dataUrl",
+        "thumbnailDataUrl",
+        "noteIds",
+        "deleted",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -410,6 +494,12 @@
         "$ref": "#/entities/VaultDocument"
       },
       "description": "User manuscripts, notes, poems, and chapters."
+    },
+    "/users/{userId}/attachments/{attachmentId}": {
+      "schema": {
+        "$ref": "#/entities/VaultAttachment"
+      },
+      "description": "Optimized inline image attachments and thumbnails referenced by user notes."
     },
     "/users/{userId}/sessions/{sessionId}": {
       "schema": {

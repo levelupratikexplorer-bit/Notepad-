@@ -20,6 +20,7 @@ import type {
   DeviceSession,
   Folder,
   SyncStatus,
+  VaultAttachment,
   VaultData,
   VaultSecurityMeta,
 } from '../types/vault';
@@ -33,6 +34,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface SecurityBackupViewProps {
   vaultData: VaultData;
+  attachments: VaultAttachment[];
   securityMeta: VaultSecurityMeta | null;
   showPrivateFolders: boolean;
   cloudUser: CloudUserProfile | null;
@@ -54,7 +56,7 @@ interface SecurityBackupViewProps {
   onLockNow: () => void;
   onToggleFolderPrivacy: (folderId: string) => void;
   onToggleShowPrivateFolders: () => void;
-  onRestoreVault: (data: VaultData) => void;
+  onRestoreVault: (data: VaultData, attachments?: VaultAttachment[]) => void;
 }
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -80,6 +82,7 @@ const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
 
 export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   vaultData,
+  attachments,
   securityMeta,
   showPrivateFolders,
   cloudUser,
@@ -226,11 +229,11 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
     }
     setBusy(true);
     try {
-      await exportEncryptedZipBackup(vaultData, backupPassword);
+      await exportEncryptedZipBackup(vaultData, backupPassword, attachments);
       setBackupPassword('');
       setStatusMessage({
         type: 'success',
-        text: 'Encrypted .zip backup downloaded successfully.',
+        text: `Encrypted .zip backup downloaded (${vaultData.documents.length} notes, ${attachments.length} images).`,
       });
     } catch (err) {
       setStatusMessage({
@@ -248,13 +251,16 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
     if (!restoreFile || !restorePassword) return;
     setBusy(true);
     try {
-      const restored = await importEncryptedZipBackup(restoreFile, restorePassword);
-      onRestoreVault(restored);
+      const { vault, attachments: restoredAttachments } = await importEncryptedZipBackup(
+        restoreFile,
+        restorePassword
+      );
+      onRestoreVault(vault, restoredAttachments);
       setRestoreFile(null);
       setRestorePassword('');
       setStatusMessage({
         type: 'success',
-        text: `Restored ${restored.documents.length} manuscripts and ${restored.stories.length} stories.`,
+        text: `Restored ${vault.documents.length} manuscripts, ${vault.stories.length} stories, and ${restoredAttachments.length} image attachments.`,
       });
     } catch (err) {
       setStatusMessage({

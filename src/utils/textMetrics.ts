@@ -9,10 +9,30 @@ export interface TextMetrics {
 /**
  * Strips HTML tags into clean plain text while preserving block spacing.
  */
-export function htmlToPlainText(html: string): string {
+export function htmlToPlainText(
+  html: string,
+  options?: { includeImagePlaceholders?: boolean }
+): string {
   if (!html) return '';
-  const withBreaks = html
-    .replace(/<\/(p|div|h1|h2|h3|li|blockquote)>/gi, '\n')
+  const includeImages = options?.includeImagePlaceholders !== false;
+  let normalized = html;
+  if (!includeImages) {
+    normalized = normalized.replace(
+      /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>[\s\S]*?<\/figure>/gi,
+      '\n'
+    );
+  } else {
+    normalized = normalized.replace(
+      /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>([\s\S]*?)<\/figure>/gi,
+      (_full, inner: string) => {
+        const capMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+        const capText = capMatch ? capMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+        return capText ? `\n[Image: ${capText}]\n` : '\n[Image]\n';
+      }
+    );
+  }
+  const withBreaks = normalized
+    .replace(/<\/(p|div|h1|h2|h3|li|blockquote|figure|figcaption)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
@@ -28,7 +48,7 @@ export function htmlToPlainText(html: string): string {
  * and mixed-script documents.
  */
 export function computeTextMetrics(html: string): TextMetrics {
-  const plain = htmlToPlainText(html);
+  const plain = htmlToPlainText(html, { includeImagePlaceholders: false });
   if (!plain) {
     return {
       words: 0,
@@ -88,7 +108,7 @@ export function computeTextMetrics(html: string): TextMetrics {
  * Extracts [[Wiki Link]] targets from document HTML or text.
  */
 export function extractWikiLinks(html: string): string[] {
-  const plain = htmlToPlainText(html);
+  const plain = htmlToPlainText(html, { includeImagePlaceholders: false });
   const matches = plain.matchAll(/\[\[([^\[\]]{1,100})\]\]/g);
   const seen = new Set<string>();
   for (const m of matches) {
@@ -99,7 +119,8 @@ export function extractWikiLinks(html: string): string[] {
 }
 
 /**
- * Sanitizes rich-text HTML to prevent XSS while preserving safe editorial markup.
+ * Sanitizes rich-text HTML to prevent XSS while preserving safe editorial markup
+ * and lightweight attachment-referenced inline image blocks.
  */
 export function sanitizeEditorHtml(html: string): string {
   if (!html) return '';
@@ -126,7 +147,14 @@ export function sanitizeEditorHtml(html: string): string {
     'BLOCKQUOTE',
     'SPAN',
     'DIV',
+    'FIGURE',
+    'IMG',
+    'FIGCAPTION',
   ]);
+
+  const validSizes = new Set(['small', 'medium', 'large', 'custom']);
+  const validFits = new Set(['fit', 'crop']);
+  const validAligns = new Set(['left', 'center', 'right']);
 
   const walk = (node: Node) => {
     const children = Array.from(node.childNodes);
@@ -143,6 +171,75 @@ export function sanitizeEditorHtml(html: string): string {
           el.replaceWith(textNode);
           continue;
         }
+
+        if (el.tagName === 'FIGURE') {
+          const attId = (el.getAttribute('data-att-id') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+          if (!attId) {
+            el.remove();
+            continue;
+          }
+          const rawSize = el.getAttribute('data-size') || 'medium';
+          const size = validSizes.has(rawSize) ? rawSize : 'medium';
+          const rawFit = el.getAttribute('data-fit') || 'fit';
+          const fit = validFits.has(rawFit) ? rawFit : 'fit';
+          const rawAlign = el.getAttribute('data-align') || 'center';
+          const align = validAligns.has(rawAlign) ? rawAlign : 'center';
+          const rawWidth = Number(el.getAttribute('data-width'));
+          const widthVal =
+            Number.isFinite(rawWidth) && rawWidth >= 140 && rawWidth <= 1200
+              ? String(Math.round(rawWidth))
+              : '';
+
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('class', 'ink-image-block');
+          el.setAttribute('data-att-id', attId);
+          el.setAttribute('data-size', size);
+          el.setAttribute('data-fit', fit);
+          el.setAttribute('data-align', align);
+          if (widthVal) {
+            el.setAttribute('data-width', widthVal);
+          }
+          el.setAttribute('contenteditable', 'false');
+          walk(el);
+          continue;
+        }
+
+        if (el.tagName === 'IMG') {
+          const attId = (el.getAttribute('data-att-id') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+          if (!attId) {
+            // Do not allow arbitrary external/untracked <img> tags
+            el.remove();
+            continue;
+          }
+          const alt = (el.getAttribute('alt') || 'Reference image').slice(0, 260);
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('data-att-id', attId);
+          el.setAttribute('alt', alt);
+          el.setAttribute('loading', 'lazy');
+          el.setAttribute('draggable', 'false');
+          continue;
+        }
+
+        if (el.tagName === 'FIGCAPTION') {
+          const parentIsImageBlock = el.parentElement?.tagName === 'FIGURE';
+          if (!parentIsImageBlock) {
+            el.remove();
+            continue;
+          }
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('class', 'ink-image-caption');
+          // Keep plain text only inside figcaption
+          const captionText = (el.textContent || '').slice(0, 500);
+          el.textContent = captionText;
+          continue;
+        }
+
         // Strip event handlers & unsafe attributes, keep only safe align style/class
         for (const attr of Array.from(el.attributes)) {
           const name = attr.name.toLowerCase();
@@ -153,7 +250,7 @@ export function sanitizeEditorHtml(html: string): string {
             } else {
               el.removeAttribute('style');
             }
-          } else if (name === 'class' && attr.value === 'wiki-link-token') {
+          } else if (name === 'class' && (attr.value === 'wiki-link-token' || attr.value === 'ink-image-frame')) {
             // allow
           } else {
             el.removeAttribute(attr.name);

@@ -26,6 +26,7 @@ import type {
   Folder,
   StoryProject,
   ThemeMode,
+  VaultAttachment,
   VaultData,
   VaultDocument,
   WritingStats,
@@ -117,6 +118,8 @@ export interface OfflineSyncQueue {
   deletedStoryIds: string[];
   dirtyFolderIds: string[];
   deletedFolderIds: string[];
+  dirtyAttachmentIds: string[];
+  deletedAttachmentIds: string[];
   settingsDirty: boolean;
 }
 
@@ -292,6 +295,8 @@ export function loadOfflineQueue(uid: string): OfflineSyncQueue {
     deletedStoryIds: [],
     dirtyFolderIds: [],
     deletedFolderIds: [],
+    dirtyAttachmentIds: [],
+    deletedAttachmentIds: [],
     settingsDirty: false,
   };
   try {
@@ -305,6 +310,8 @@ export function loadOfflineQueue(uid: string): OfflineSyncQueue {
       deletedStoryIds: parsed.deletedStoryIds || [],
       dirtyFolderIds: parsed.dirtyFolderIds || [],
       deletedFolderIds: parsed.deletedFolderIds || [],
+      dirtyAttachmentIds: parsed.dirtyAttachmentIds || [],
+      deletedAttachmentIds: parsed.deletedAttachmentIds || [],
       settingsDirty: Boolean(parsed.settingsDirty),
     };
   } catch {
@@ -336,6 +343,8 @@ export function hasPendingQueueItems(queue: OfflineSyncQueue): boolean {
     queue.deletedStoryIds.length > 0 ||
     queue.dirtyFolderIds.length > 0 ||
     queue.deletedFolderIds.length > 0 ||
+    queue.dirtyAttachmentIds.length > 0 ||
+    queue.deletedAttachmentIds.length > 0 ||
     queue.settingsDirty
   );
 }
@@ -454,6 +463,38 @@ function mapSessionSnapshot(id: string, data: Record<string, unknown>): DeviceSe
     userAgent: String(data.userAgent || ''),
     lastActiveAt: toIso(data.lastActiveAt),
     createdAt: toIso(data.createdAt),
+  };
+}
+
+function sanitizeAttachmentMime(raw: unknown): VaultAttachment['mimeType'] {
+  if (raw === 'image/png' || raw === 'image/webp' || raw === 'image/jpeg') {
+    return raw;
+  }
+  return 'image/jpeg';
+}
+
+function mapAttachmentSnapshot(id: string, data: Record<string, unknown>): VaultAttachment {
+  const createdAt =
+    typeof data.clientCreatedAt === 'string' && data.clientCreatedAt
+      ? data.clientCreatedAt
+      : toIso(data.createdAt);
+  const updatedAt =
+    typeof data.clientUpdatedAt === 'string' && data.clientUpdatedAt
+      ? data.clientUpdatedAt
+      : toIso(data.updatedAt, createdAt);
+
+  return {
+    id: String(data.clientId || id),
+    name: String(data.name || 'Reference image'),
+    mimeType: sanitizeAttachmentMime(data.mimeType),
+    width: Math.max(1, Math.min(20000, Number(data.width) || 1)),
+    height: Math.max(1, Math.min(20000, Number(data.height) || 1)),
+    sizeBytes: Math.max(1, Math.min(1000000, Number(data.sizeBytes) || 1)),
+    dataUrl: String(data.dataUrl || ''),
+    thumbnailDataUrl: String(data.thumbnailDataUrl || data.dataUrl || ''),
+    noteIds: Array.isArray(data.noteIds) ? data.noteIds.map(String) : [],
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -665,6 +706,7 @@ export async function revokeSession(
 
 export async function pullCloudVault(user: User): Promise<{
   vault: VaultData;
+  attachments: VaultAttachment[];
   theme: ThemeMode;
   lastSyncAt: string;
   deletedIds: DeletedCloudIds;
@@ -673,11 +715,12 @@ export async function pullCloudVault(user: User): Promise<{
   const basePath = `users/${uid}`;
 
   try {
-    const [profileRes, foldersSnap, storiesSnap, docsSnap] = await Promise.all([
+    const [profileRes, foldersSnap, storiesSnap, docsSnap, attachmentsSnap] = await Promise.all([
       ensureUserProfile(user),
       getDocs(query(collection(db, 'users', uid, 'folders'), where('userUid', '==', uid))),
       getDocs(query(collection(db, 'users', uid, 'stories'), where('userUid', '==', uid))),
       getDocs(query(collection(db, 'users', uid, 'documents'), where('userUid', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'attachments'), where('userUid', '==', uid))),
     ]);
 
     const folders: Folder[] = [];
@@ -713,7 +756,21 @@ export async function pullCloudVault(user: User): Promise<{
       }
     });
 
+    const attachments: VaultAttachment[] = [];
+    const deletedAttachments: string[] = [];
+    attachmentsSnap.forEach((s) => {
+      const d = s.data() as Record<string, unknown>;
+      if (d.deleted) {
+        deletedAttachments.push(String(d.clientId || s.id));
+      } else {
+        attachments.push(mapAttachmentSnapshot(s.id, d));
+      }
+    });
+
     documents.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    attachments.sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     );
 
@@ -726,12 +783,14 @@ export async function pullCloudVault(user: User): Promise<{
         preferences: profileRes.preferences,
         stats: profileRes.stats,
       },
+      attachments,
       theme: profileRes.theme,
       lastSyncAt: profileRes.profile.lastSyncAt || new Date().toISOString(),
       deletedIds: {
         folders: deletedFolders,
         stories: deletedStories,
         documents: deletedDocuments,
+        attachments: deletedAttachments,
       },
     };
   } catch (err) {
@@ -931,6 +990,52 @@ async function upsertVaultDoc(
   }
 }
 
+async function upsertAttachmentDoc(uid: string, att: VaultAttachment) {
+  const attId = sanitizeId(att.id, 'att');
+  const attPath = `users/${uid}/attachments/${attId}`;
+  const ref = doc(db, 'users', uid, 'attachments', attId);
+
+  const safeDataUrl = String(att.dataUrl || '').slice(0, 650000);
+  const safeThumbUrl = String(att.thumbnailDataUrl || att.dataUrl || '').slice(0, 120000);
+  if (!safeDataUrl || !safeThumbUrl) return;
+
+  const commonFields = {
+    name: String(att.name || 'Reference image').slice(0, 260) || 'Reference image',
+    mimeType: sanitizeAttachmentMime(att.mimeType),
+    width: Math.max(1, Math.min(20000, Math.round(Number(att.width) || 1))),
+    height: Math.max(1, Math.min(20000, Math.round(Number(att.height) || 1))),
+    sizeBytes: Math.max(1, Math.min(1000000, Math.round(Number(att.sizeBytes) || 1))),
+    dataUrl: safeDataUrl,
+    thumbnailDataUrl: safeThumbUrl,
+    noteIds: Array.isArray(att.noteIds)
+      ? att.noteIds.map((nid) => String(nid).slice(0, 128)).slice(0, 200)
+      : [],
+    deleted: false,
+    clientUpdatedAt: String(att.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+
+  try {
+    const snap = await getDocPreferServer(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        userUid: uid,
+        clientId: attId,
+        ...commonFields,
+        clientCreatedAt: String(att.createdAt || new Date().toISOString()).slice(0, 64),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...commonFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, attPath);
+  }
+}
+
 export async function pushCloudSync(
   user: User,
   payload: {
@@ -940,6 +1045,8 @@ export async function pushCloudSync(
     deletedStoryIds?: string[];
     upsertDocuments?: Array<VaultDocument & { baseUpdatedAt?: string }>;
     deletedDocumentIds?: string[];
+    upsertAttachments?: VaultAttachment[];
+    deletedAttachmentIds?: string[];
     preferences?: EditorPreferences;
     stats?: WritingStats;
     theme?: ThemeMode;
@@ -947,6 +1054,7 @@ export async function pushCloudSync(
   _options?: { keepalive?: boolean }
 ): Promise<{
   vault: VaultData;
+  attachments: VaultAttachment[];
   theme: ThemeMode;
   lastSyncAt: string;
   deletedIds: DeletedCloudIds;
@@ -1029,6 +1137,31 @@ export async function pushCloudSync(
     }
   }
 
+  if (payload.upsertAttachments?.length) {
+    for (const att of payload.upsertAttachments) {
+      await upsertAttachmentDoc(uid, att);
+    }
+  }
+
+  if (payload.deletedAttachmentIds?.length) {
+    for (const aid of payload.deletedAttachmentIds) {
+      const safeId = sanitizeId(aid, 'att');
+      const ref = doc(db, 'users', uid, 'attachments', safeId);
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          await updateDoc(ref, {
+            deleted: true,
+            clientUpdatedAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${uid}/attachments/${safeId}`);
+      }
+    }
+  }
+
   if (payload.preferences || payload.stats || payload.theme) {
     await ensureUserProfile(user, {
       preferences: payload.preferences,
@@ -1070,13 +1203,15 @@ export async function pushCloudSync(
 export async function migrateLocalToCloud(
   user: User,
   localVault: VaultData,
-  localTheme: ThemeMode
+  localTheme: ThemeMode,
+  localAttachments: VaultAttachment[] = []
 ): Promise<{
   migratedFolders: number;
   migratedStories: number;
   migratedDocuments: number;
   skippedDuplicates: number;
   vault: VaultData;
+  attachments: VaultAttachment[];
   theme: ThemeMode;
   lastSyncAt: string;
 }> {
@@ -1095,10 +1230,12 @@ export async function migrateLocalToCloud(
       (d) => `${d.collection}:${d.title.trim().toLowerCase()}:${d.wordCount}`
     )
   );
+  const existingAttIds = new Set(existing.attachments.map((a) => a.id));
 
   const foldersToInsert: Folder[] = [];
   const storiesToInsert: StoryProject[] = [];
   const docsToInsert: VaultDocument[] = [];
+  const attsToInsert: VaultAttachment[] = [];
   let skippedDuplicates = 0;
 
   for (const f of localVault.folders) {
@@ -1128,6 +1265,12 @@ export async function migrateLocalToCloud(
     docsToInsert.push(d);
   }
 
+  for (const a of localAttachments) {
+    if (!existingAttIds.has(a.id)) {
+      attsToInsert.push(a);
+    }
+  }
+
   const mergedDailyWords: Record<string, number> = {
     ...localVault.stats.dailyWords,
   };
@@ -1147,6 +1290,7 @@ export async function migrateLocalToCloud(
     upsertFolders: foldersToInsert,
     upsertStories: storiesToInsert,
     upsertDocuments: docsToInsert,
+    upsertAttachments: attsToInsert,
     preferences:
       existing.vault.documents.length > 0 || existing.vault.stories.length > 0
         ? existing.vault.preferences
@@ -1164,6 +1308,7 @@ export async function migrateLocalToCloud(
     migratedDocuments: docsToInsert.length,
     skippedDuplicates,
     vault: syncRes.vault,
+    attachments: syncRes.attachments,
     theme: syncRes.theme,
     lastSyncAt: syncRes.lastSyncAt,
   };
@@ -1177,6 +1322,7 @@ export function subscribeToCloudVault(
   callbacks: {
     onCloudUpdate: (payload: {
       vault: VaultData;
+      attachments: VaultAttachment[];
       theme: ThemeMode;
       lastSyncAt: string;
       deletedIds: DeletedCloudIds;
@@ -1207,14 +1353,17 @@ export function subscribeToCloudVault(
   let deletedStoryIds: string[] = [];
   let latestDocs: VaultDocument[] = [];
   let deletedDocIds: string[] = [];
+  let latestAttachments: VaultAttachment[] = [];
+  let deletedAttachmentIds: string[] = [];
 
   let readyProfile = false;
   let readyFolders = false;
   let readyStories = false;
   let readyDocs = false;
+  let readyAttachments = false;
 
   const emitIfReady = (fromRemoteServer: boolean) => {
-    if (!readyProfile || !readyFolders || !readyStories || !readyDocs) return;
+    if (!readyProfile || !readyFolders || !readyStories || !readyDocs || !readyAttachments) return;
     callbacks.onCloudUpdate({
       vault: {
         version: 2,
@@ -1224,12 +1373,14 @@ export function subscribeToCloudVault(
         preferences: latestProfile.preferences,
         stats: latestProfile.stats,
       },
+      attachments: latestAttachments,
       theme: latestProfile.theme,
       lastSyncAt: latestProfile.lastSyncAt,
       deletedIds: {
         folders: deletedFolderIds,
         stories: deletedStoryIds,
         documents: deletedDocIds,
+        attachments: deletedAttachmentIds,
       },
       fromRemoteServer,
     });
@@ -1362,11 +1513,39 @@ export function subscribeToCloudVault(
     }
   );
 
+  const unsubAttachments = onSnapshot(
+    query(collection(db, 'users', uid, 'attachments'), where('userUid', '==', uid)),
+    (snap) => {
+      const active: VaultAttachment[] = [];
+      const deleted: string[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        if (d.deleted) deleted.push(String(d.clientId || docSnap.id));
+        else active.push(mapAttachmentSnapshot(docSnap.id, d));
+      });
+      active.sort(
+        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+      latestAttachments = active;
+      deletedAttachmentIds = deleted;
+      readyAttachments = true;
+      emitIfReady(!snap.metadata.hasPendingWrites);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/attachments`);
+      } catch (wrapped) {
+        callbacks.onError(wrapped as Error);
+      }
+    }
+  );
+
   return () => {
     unsubProfile();
     unsubFolders();
     unsubStories();
     unsubDocs();
     unsubSessions();
+    unsubAttachments();
   };
 }

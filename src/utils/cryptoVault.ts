@@ -115,12 +115,12 @@ export async function unwrapDekWithPassphrase(
   );
 }
 
-export async function encryptVaultPayload(
+export async function encryptJsonWithDek<T>(
   dek: CryptoKey,
-  data: VaultData
+  payload: T
 ): Promise<EncryptedBlob> {
   const encoder = new TextEncoder();
-  const plaintext = encoder.encode(JSON.stringify(data));
+  const plaintext = encoder.encode(JSON.stringify(payload));
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
 
@@ -136,10 +136,10 @@ export async function encryptVaultPayload(
   };
 }
 
-export async function decryptVaultPayload(
+export async function decryptJsonWithDek<T>(
   dek: CryptoKey,
   blob: EncryptedBlob
-): Promise<VaultData> {
+): Promise<T> {
   const iv = fromBase64(blob.iv);
   const ciphertext = fromBase64(blob.ciphertext);
 
@@ -150,12 +150,26 @@ export async function decryptVaultPayload(
   );
 
   const decoder = new TextDecoder();
-  return JSON.parse(decoder.decode(plainBuffer)) as VaultData;
+  return JSON.parse(decoder.decode(plainBuffer)) as T;
 }
 
-export async function encryptWithStandalonePassphrase(
-  passphrase: string,
+export async function encryptVaultPayload(
+  dek: CryptoKey,
   data: VaultData
+): Promise<EncryptedBlob> {
+  return encryptJsonWithDek(dek, data);
+}
+
+export async function decryptVaultPayload(
+  dek: CryptoKey,
+  blob: EncryptedBlob
+): Promise<VaultData> {
+  return decryptJsonWithDek<VaultData>(dek, blob);
+}
+
+export async function encryptJsonWithStandalonePassphrase<T>(
+  passphrase: string,
+  data: T
 ): Promise<{ salt: string; blob: EncryptedBlob }> {
   const salt = generateRandomSalt();
   const kek = await deriveKek(passphrase, salt);
@@ -176,11 +190,11 @@ export async function encryptWithStandalonePassphrase(
   };
 }
 
-export async function decryptWithStandalonePassphrase(
+export async function decryptJsonWithStandalonePassphrase<T>(
   passphrase: string,
   salt: string,
   blob: EncryptedBlob
-): Promise<VaultData> {
+): Promise<T> {
   const kek = await deriveKek(passphrase, salt);
   const iv = fromBase64(blob.iv);
   const ciphertext = fromBase64(blob.ciphertext);
@@ -190,5 +204,20 @@ export async function decryptWithStandalonePassphrase(
     ciphertext as BufferSource
   );
   const decoder = new TextDecoder();
-  return JSON.parse(decoder.decode(plainBuffer)) as VaultData;
+  return JSON.parse(decoder.decode(plainBuffer)) as T;
+}
+
+export async function encryptWithStandalonePassphrase(
+  passphrase: string,
+  data: VaultData
+): Promise<{ salt: string; blob: EncryptedBlob }> {
+  return encryptJsonWithStandalonePassphrase(passphrase, data);
+}
+
+export async function decryptWithStandalonePassphrase(
+  passphrase: string,
+  salt: string,
+  blob: EncryptedBlob
+): Promise<VaultData> {
+  return decryptJsonWithStandalonePassphrase<VaultData>(passphrase, salt, blob);
 }

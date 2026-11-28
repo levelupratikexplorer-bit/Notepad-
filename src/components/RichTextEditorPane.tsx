@@ -1,34 +1,44 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   Bold,
+  Check,
   ChevronDown,
   ChevronUp,
   Columns2,
+  Copy,
+  Crop,
   Download,
+  Expand,
   FileText,
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
+  ImagePlus,
   Italic,
   Link2,
   List,
   ListOrdered,
+  Maximize,
   Maximize2,
+  MessageSquareText,
   Minimize2,
   Pin,
   Plus,
   Printer,
   Quote,
   Redo2,
+  RefreshCw,
   Replace,
   Search,
   Star,
   Trash2,
   Underline,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -36,27 +46,42 @@ import type {
   DocumentProperty,
   EditorPreferences,
   Folder,
+  ImageAlignMode,
+  ImageDisplaySize,
+  ImageFitMode,
   StoryProject,
+  VaultAttachment,
   VaultDocument,
 } from '../types/vault';
+import { getCachedAttachmentUrls } from '../utils/attachmentStore';
 import { exportDocumentAsDocx, exportDocumentAsMarkdown } from '../utils/exportDocuments';
+import {
+  copyAttachmentImageToClipboard,
+  isSupportedImageFile,
+  processImageFile,
+} from '../utils/imageProcessor';
 import {
   computeTextMetrics,
   extractWikiLinks,
   formatRelativeDate,
   sanitizeEditorHtml,
 } from '../utils/textMetrics';
+import { ImageViewerModal, type ViewerImageItem } from './ImageViewerModal';
 
 interface RichTextEditorPaneProps {
   doc: VaultDocument;
   allDocuments: VaultDocument[];
   folders: Folder[];
   stories: StoryProject[];
+  attachments: VaultAttachment[];
+  showPrivateFolders?: boolean;
   preferences: EditorPreferences;
   isFocusMode?: boolean;
   isSplitMode?: boolean;
   paneLabel?: string;
   onUpdateDocument: (docId: string, patch: Partial<VaultDocument>) => void;
+  onAddAttachments: (newAttachments: VaultAttachment[]) => Promise<void> | void;
+  onUpdateAttachment: (attId: string, patch: Partial<VaultAttachment>) => Promise<void> | void;
   onUpdatePreferences: (patch: Partial<EditorPreferences>) => void;
   onSelectDocument: (docId: string) => void;
   onOpenInOtherPane?: (docId: string) => void;
@@ -66,16 +91,36 @@ interface RichTextEditorPaneProps {
   onPrintDocument: (doc: VaultDocument) => void;
 }
 
+interface ImageBlockMeta {
+  attId: string;
+  size: ImageDisplaySize;
+  fit: ImageFitMode;
+  align: ImageAlignMode;
+  width?: number;
+  caption: string;
+  rect: {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    bottom: number;
+  };
+}
+
 export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   doc,
   allDocuments,
   folders,
   stories,
+  attachments,
+  showPrivateFolders = false,
   preferences,
   isFocusMode = false,
   isSplitMode = false,
   paneLabel,
   onUpdateDocument,
+  onAddAttachments,
+  onUpdateAttachment,
   onUpdatePreferences,
   onSelectDocument,
   onOpenInOtherPane,
@@ -85,11 +130,20 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   onPrintDocument,
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastDocIdRef = useRef<string>(doc.id);
   const pendingPatchRef = useRef<{ docId: string; patch: Partial<VaultDocument> } | null>(null);
   const onUpdateDocRef = useRef(onUpdateDocument);
   onUpdateDocRef.current = onUpdateDocument;
+
+  const selectedFigureRef = useRef<HTMLElement | null>(null);
+  const hoveredFigureRef = useRef<HTMLElement | null>(null);
+  const replaceTargetFigureRef = useRef<HTMLElement | null>(null);
 
   const [title, setTitle] = useState(doc.title);
   const [subtitle, setSubtitle] = useState(doc.subtitle);
@@ -100,7 +154,47 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [replaceText, setReplaceText] = useState('');
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showWikiPicker, setShowWikiPicker] = useState(false);
+  const [showImagePicker, setShowImagePicker] = useState(false);
   const [newTag, setNewTag] = useState('');
+
+  // Image upload, drag-drop, error & contextual toolbar states
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{
+    label: string;
+    progress: number;
+  } | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
+
+  const [selectedMeta, setSelectedMeta] = useState<ImageBlockMeta | null>(null);
+  const [hoveredMeta, setHoveredMeta] = useState<ImageBlockMeta | null>(null);
+  const [isEditingCaption, setIsEditingCaption] = useState(false);
+  const [captionDraft, setCaptionDraft] = useState('');
+  const [resizingWidthPx, setResizingWidthPx] = useState<number | null>(null);
+
+  // Fullscreen image viewer state
+  const [viewerImages, setViewerImages] = useState<ViewerImageItem[]>([]);
+  const [viewerInitialIndex, setViewerInitialIndex] = useState(0);
+  const [isViewerOpen, setIsViewerOpen] = useState(false);
+
+  const attachmentMap = useMemo(
+    () => new Map(attachments.map((a) => [a.id, a])),
+    [attachments]
+  );
+
+  const docPrivacyMap = useMemo(
+    () => new Map(allDocuments.map((d) => [d.id, Boolean(d.isPrivate)])),
+    [allDocuments]
+  );
+
+  // Filter Vault Gallery to hide attachments exclusively belonging to hidden private notes
+  const reusableVaultImages = useMemo(() => {
+    return attachments.filter((att) => {
+      if (showPrivateFolders) return true;
+      if (!att.noteIds.length) return true;
+      return att.noteIds.some((nid) => docPrivacyMap.get(nid) !== true);
+    });
+  }, [attachments, showPrivateFolders, docPrivacyMap]);
 
   const flushPendingSave = () => {
     if (saveTimerRef.current) {
@@ -115,11 +209,95 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   };
 
+  const readFigureMeta = useCallback((figureEl: HTMLElement | null): ImageBlockMeta | null => {
+    if (!figureEl || !canvasContainerRef.current || !figureEl.isConnected) return null;
+    const attId = figureEl.getAttribute('data-att-id') || '';
+    if (!attId) return null;
+
+    const containerRect = canvasContainerRef.current.getBoundingClientRect();
+    const figRect = figureEl.getBoundingClientRect();
+    const sizeAttr = (figureEl.getAttribute('data-size') || 'medium') as ImageDisplaySize;
+    const fitAttr = (figureEl.getAttribute('data-fit') || 'fit') as ImageFitMode;
+    const alignAttr = (figureEl.getAttribute('data-align') || 'center') as ImageAlignMode;
+    const widthNum = Number(figureEl.getAttribute('data-width'));
+    const captionEl = figureEl.querySelector('figcaption.ink-image-caption');
+
+    return {
+      attId,
+      size: sizeAttr,
+      fit: fitAttr,
+      align: alignAttr,
+      width: Number.isFinite(widthNum) && widthNum >= 140 ? widthNum : undefined,
+      caption: captionEl?.textContent || '',
+      rect: {
+        top: figRect.top - containerRect.top,
+        left: figRect.left - containerRect.left,
+        width: figRect.width,
+        height: figRect.height,
+        bottom: figRect.bottom - containerRect.top,
+      },
+    };
+  }, []);
+
+  const refreshOverlayMetrics = useCallback(() => {
+    if (selectedFigureRef.current && !selectedFigureRef.current.isConnected) {
+      selectedFigureRef.current = null;
+      setIsEditingCaption(false);
+    }
+    if (hoveredFigureRef.current && !hoveredFigureRef.current.isConnected) {
+      hoveredFigureRef.current = null;
+    }
+    setSelectedMeta(readFigureMeta(selectedFigureRef.current));
+    setHoveredMeta(readFigureMeta(hoveredFigureRef.current));
+  }, [readFigureMeta]);
+
+  const hydrateEditorImages = useCallback(() => {
+    const root = editorRef.current;
+    if (!root) return;
+    const figures = root.querySelectorAll<HTMLElement>('figure.ink-image-block');
+    figures.forEach((fig) => {
+      const attId = fig.getAttribute('data-att-id');
+      if (!attId) return;
+      const sizeAttr = fig.getAttribute('data-size');
+      const customWidth = Number(fig.getAttribute('data-width'));
+      if (sizeAttr === 'custom' && Number.isFinite(customWidth) && customWidth >= 140) {
+        fig.style.width = `${Math.round(customWidth)}px`;
+      } else {
+        fig.style.removeProperty('width');
+      }
+
+      const att = attachmentMap.get(attId);
+      const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
+      if (!img) return;
+      if (att) {
+        fig.classList.remove('is-missing');
+        const { fullUrl } = getCachedAttachmentUrls(att);
+        if (img.getAttribute('src') !== fullUrl) {
+          img.src = fullUrl;
+        }
+        if (!img.getAttribute('alt')) {
+          img.alt = att.name;
+        }
+      } else {
+        fig.classList.add('is-missing');
+      }
+    });
+    window.requestAnimationFrame(() => refreshOverlayMetrics());
+  }, [attachmentMap, refreshOverlayMetrics]);
+
+  // Sync doc.content into DOM only when switching docs or receiving external updates
   useEffect(() => {
     if (lastDocIdRef.current !== doc.id) {
       flushPendingSave();
+      selectedFigureRef.current = null;
+      hoveredFigureRef.current = null;
+      setSelectedMeta(null);
+      setHoveredMeta(null);
+      setIsEditingCaption(false);
+      setImageError(null);
       if (editorRef.current) {
         editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+        hydrateEditorImages();
       }
       lastDocIdRef.current = doc.id;
       setSaveState('saved');
@@ -129,20 +307,45 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       !pendingPatchRef.current
     ) {
       const cleanIncoming = sanitizeEditorHtml(doc.content);
-      if (editorRef.current.innerHTML !== cleanIncoming) {
+      const cleanCurrent = sanitizeEditorHtml(editorRef.current.innerHTML);
+      if (cleanCurrent !== cleanIncoming) {
+        selectedFigureRef.current = null;
+        hoveredFigureRef.current = null;
+        setSelectedMeta(null);
+        setHoveredMeta(null);
+        setIsEditingCaption(false);
         editorRef.current.innerHTML = cleanIncoming;
+        hydrateEditorImages();
       }
     }
     setTitle(doc.title);
     setSubtitle(doc.subtitle);
-  }, [doc.id, doc.title, doc.subtitle, doc.content]);
+  }, [doc.id, doc.title, doc.subtitle, doc.content, hydrateEditorImages]);
 
   useEffect(() => {
     if (editorRef.current) {
       editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+      hydrateEditorImages();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Re-hydrate whenever attachment blobs sync or update without disturbing typing
+  useEffect(() => {
+    hydrateEditorImages();
+  }, [hydrateEditorImages]);
+
+  // Update contextual overlay geometry on resize/scroll
+  useEffect(() => {
+    const scrollEl = scrollAreaRef.current;
+    const onScrollOrResize = () => refreshOverlayMetrics();
+    scrollEl?.addEventListener('scroll', onScrollOrResize, { passive: true });
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      scrollEl?.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [refreshOverlayMetrics]);
 
   useEffect(() => {
     const handleVisibility = () => {
@@ -156,6 +359,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       flushPendingSave();
     };
   }, []);
+
+  const saveSelectionRange = () => {
+    const sel = window.getSelection();
+    const root = editorRef.current;
+    if (!sel || sel.rangeCount === 0 || !root) return;
+    const range = sel.getRangeAt(0);
+    if (root.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
 
   const scheduleSave = (nextPatch: Partial<VaultDocument>) => {
     setSaveState('saving');
@@ -183,7 +396,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     scheduleSave({ subtitle: val });
   };
 
-  const handleEditorInput = () => {
+  const handleEditorInput = useCallback(() => {
     if (!editorRef.current) return;
     const rawHtml = editorRef.current.innerHTML;
     const clean = sanitizeEditorHtml(rawHtml);
@@ -193,9 +406,344 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       wordCount: metrics.words,
       charCount: metrics.characters,
     });
+    window.requestAnimationFrame(() => refreshOverlayMetrics());
+  }, [doc.id, refreshOverlayMetrics]);
+
+  const selectFigure = useCallback(
+    (figureEl: HTMLElement | null) => {
+      if (selectedFigureRef.current && selectedFigureRef.current !== figureEl) {
+        selectedFigureRef.current.classList.remove('is-selected');
+      }
+      selectedFigureRef.current = figureEl;
+      if (figureEl) {
+        figureEl.classList.add('is-selected');
+        const meta = readFigureMeta(figureEl);
+        setSelectedMeta(meta);
+        setCaptionDraft(meta?.caption || '');
+      } else {
+        setSelectedMeta(null);
+        setIsEditingCaption(false);
+      }
+    },
+    [readFigureMeta]
+  );
+
+  // Build <figure class="ink-image-block"> DOM element
+  const createImageFigureElement = (att: VaultAttachment): HTMLElement => {
+    const figure = document.createElement('figure');
+    figure.className = 'ink-image-block';
+    figure.setAttribute('data-att-id', att.id);
+    figure.setAttribute('data-size', 'medium');
+    figure.setAttribute('data-fit', 'fit');
+    figure.setAttribute('data-align', 'center');
+    figure.setAttribute('contenteditable', 'false');
+
+    const img = document.createElement('img');
+    img.setAttribute('data-att-id', att.id);
+    img.setAttribute('alt', att.name || 'Reference image');
+    img.setAttribute('loading', 'lazy');
+    img.setAttribute('draggable', 'false');
+    const { fullUrl } = getCachedAttachmentUrls(att);
+    img.src = fullUrl;
+
+    figure.appendChild(img);
+    return figure;
+  };
+
+  // Insert one or more image blocks cleanly between paragraphs at cursor/drop position
+  const insertImageBlocksAtRange = (
+    attsToInsert: VaultAttachment[],
+    explicitRange?: Range | null
+  ) => {
+    const root = editorRef.current;
+    if (!root || attsToInsert.length === 0) return;
+
+    let range = explicitRange || savedRangeRef.current;
+    if (!range || !root.contains(range.commonAncestorContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(root);
+      range.collapse(false);
+    }
+
+    // Find top-level block directly under editorRef
+    let topBlock: Node | null = range.startContainer;
+    if (topBlock === root) {
+      topBlock = root.childNodes[range.startOffset] || null;
+    } else {
+      while (topBlock && topBlock.parentNode !== root) {
+        topBlock = topBlock.parentNode;
+      }
+    }
+
+    const fragment = document.createDocumentFragment();
+    const insertedFigures = attsToInsert.map((att) => {
+      const fig = createImageFigureElement(att);
+      fragment.appendChild(fig);
+      return fig;
+    });
+    const lastInsertedFigure: HTMLElement | null =
+      insertedFigures[insertedFigures.length - 1] || null;
+
+    if (!topBlock || !topBlock.parentNode) {
+      root.appendChild(fragment);
+      const trailingP = document.createElement('p');
+      trailingP.appendChild(document.createElement('br'));
+      root.appendChild(trailingP);
+    } else if (
+      topBlock instanceof HTMLElement &&
+      topBlock.classList.contains('ink-image-block')
+    ) {
+      topBlock.after(fragment);
+    } else if (topBlock.nodeType === Node.TEXT_NODE) {
+      // Bare text node directly under root
+      const p = document.createElement('p');
+      topBlock.parentNode.insertBefore(p, topBlock);
+      p.appendChild(topBlock);
+      p.after(fragment);
+    } else if (topBlock instanceof HTMLElement) {
+      const blockText = (topBlock.textContent || '').trim();
+      const hasImageInside = Boolean(topBlock.querySelector('img'));
+      if (!blockText && !hasImageInside) {
+        // Empty paragraph: replace it cleanly with the image block(s) + trailing paragraph if needed
+        const hadNextSibling = Boolean(topBlock.nextSibling);
+        topBlock.replaceWith(fragment);
+        if (!hadNextSibling && lastInsertedFigure) {
+          const trailingP = document.createElement('p');
+          trailingP.appendChild(document.createElement('br'));
+          lastInsertedFigure.after(trailingP);
+        }
+      } else {
+        // Split non-empty paragraph at caret if in the middle, otherwise insert right after
+        const tailRange = document.createRange();
+        tailRange.setStart(range.startContainer, range.startOffset);
+        tailRange.setEndAfter(topBlock.lastChild || topBlock);
+        const tailText = tailRange.toString().trim();
+
+        const headRange = document.createRange();
+        headRange.setStartBefore(topBlock.firstChild || topBlock);
+        headRange.setEnd(range.startContainer, range.startOffset);
+        const headText = headRange.toString().trim();
+
+        if (!headText) {
+          topBlock.before(fragment);
+        } else if (!tailText) {
+          topBlock.after(fragment);
+          if (!lastInsertedFigure?.nextSibling && lastInsertedFigure) {
+            const trailingP = document.createElement('p');
+            trailingP.appendChild(document.createElement('br'));
+            lastInsertedFigure.after(trailingP);
+          }
+        } else {
+          // Split block cleanly into before-text and after-text around the image(s)
+          const extracted = tailRange.extractContents();
+          const afterBlock = document.createElement(
+            topBlock.tagName === 'H1' ||
+              topBlock.tagName === 'H2' ||
+              topBlock.tagName === 'H3' ||
+              topBlock.tagName === 'BLOCKQUOTE'
+              ? 'p'
+              : topBlock.tagName.toLowerCase()
+          );
+          afterBlock.appendChild(extracted);
+          topBlock.after(fragment);
+          if (lastInsertedFigure) {
+            lastInsertedFigure.after(afterBlock);
+          }
+        }
+      }
+    } else {
+      root.appendChild(fragment);
+    }
+
+    hydrateEditorImages();
+    handleEditorInput();
+    if (lastInsertedFigure) {
+      selectFigure(lastInsertedFigure);
+      lastInsertedFigure.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+    }
+  };
+
+  // Process File[] -> optimized VaultAttachment[] with progress tracking
+  const processAndInsertFiles = async (
+    files: File[],
+    options?: {
+      dropRange?: Range | null;
+      replaceTarget?: HTMLElement | null;
+    }
+  ) => {
+    setImageError(null);
+    const validFiles: File[] = [];
+    const rejectedNames: string[] = [];
+
+    for (const file of files) {
+      if (isSupportedImageFile(file)) {
+        validFiles.push(file);
+      } else {
+        rejectedNames.push(file.name || 'file');
+      }
+    }
+
+    if (rejectedNames.length > 0 && validFiles.length === 0) {
+      setImageError(
+        `Unsupported format (${rejectedNames.join(', ')}). Please use JPG, JPEG, PNG, or WEBP images.`
+      );
+      return;
+    }
+
+    if (validFiles.length === 0) return;
+
+    const processed: VaultAttachment[] = [];
+    const errors: string[] = [];
+
+    for (let i = 0; i < validFiles.length; i++) {
+      const file = validFiles[i];
+      try {
+        const att = await processImageFile(file, doc.id, (pct) => {
+          const overall = Math.round(((i + pct / 100) / validFiles.length) * 100);
+          setUploadStatus({
+            label:
+              validFiles.length > 1
+                ? `Optimizing image ${i + 1} of ${validFiles.length}...`
+                : `Optimizing ${file.name || 'image'}...`,
+            progress: overall,
+          });
+        });
+        processed.push(att);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Failed to process "${file.name}".`);
+      }
+    }
+
+    setUploadStatus(null);
+
+    if (errors.length > 0) {
+      setImageError(errors[0]);
+    } else if (rejectedNames.length > 0) {
+      setImageError(
+        `Skipped unsupported file(s): ${rejectedNames.join(', ')}. Inserted supported images.`
+      );
+    }
+
+    if (processed.length === 0) return;
+
+    await onAddAttachments(processed);
+
+    if (options?.replaceTarget && options.replaceTarget.isConnected) {
+      const nextAtt = processed[0];
+      const fig = options.replaceTarget;
+      fig.setAttribute('data-att-id', nextAtt.id);
+      fig.classList.remove('is-missing');
+      const img = fig.querySelector<HTMLImageElement>('img');
+      if (img) {
+        img.setAttribute('data-att-id', nextAtt.id);
+        img.setAttribute('alt', nextAtt.name);
+        img.src = getCachedAttachmentUrls(nextAtt).fullUrl;
+      }
+      hydrateEditorImages();
+      handleEditorInput();
+      selectFigure(fig);
+    } else {
+      insertImageBlocksAtRange(processed, options?.dropRange);
+    }
+  };
+
+  const handleReuseVaultAttachment = async (att: VaultAttachment) => {
+    setShowImagePicker(false);
+    setImageError(null);
+    if (!att.noteIds.includes(doc.id)) {
+      await onUpdateAttachment(att.id, {
+        noteIds: [...att.noteIds, doc.id],
+      });
+    }
+    insertImageBlocksAtRange([att]);
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const pastedImages: File[] = [];
+    if (dt.items) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const item = dt.items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) pastedImages.push(f);
+        }
+      }
+    }
+    if (pastedImages.length === 0 && dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const f = dt.files[i];
+        if (f.type.startsWith('image/')) pastedImages.push(f);
+      }
+    }
+
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      saveSelectionRange();
+      void processAndInsertFiles(pastedImages);
+    }
+  };
+
+  const getRangeFromPoint = (x: number, y: number): Range | null => {
+    const docWithCaret = document as Document & {
+      caretRangeFromPoint?: (px: number, py: number) => Range | null;
+      caretPositionFromPoint?: (
+        px: number,
+        py: number
+      ) => { offsetNode: Node; offset: number } | null;
+    };
+    if (typeof docWithCaret.caretRangeFromPoint === 'function') {
+      return docWithCaret.caretRangeFromPoint(x, y);
+    }
+    if (typeof docWithCaret.caretPositionFromPoint === 'function') {
+      const pos = docWithCaret.caretPositionFromPoint(x, y);
+      if (pos) {
+        const range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+        range.collapse(true);
+        return range;
+      }
+    }
+    return null;
+  };
+
+  const handleEditorDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    const hasFiles =
+      e.dataTransfer?.types &&
+      (Array.from(e.dataTransfer.types).includes('Files') ||
+        e.dataTransfer.files?.length > 0);
+    if (!hasFiles) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!isDraggingOver) setIsDraggingOver(true);
+  };
+
+  const handleEditorDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (
+      canvasContainerRef.current &&
+      e.relatedTarget instanceof Node &&
+      canvasContainerRef.current.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    setIsDraggingOver(false);
+  };
+
+  const handleEditorDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+    setIsDraggingOver(false);
+    if (files.length === 0) return;
+    e.preventDefault();
+    const dropRange = getRangeFromPoint(e.clientX, e.clientY);
+    void processAndInsertFiles(files, { dropRange });
   };
 
   const handleEditorKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    saveSelectionRange();
     if (e.key !== ' ') return;
     const sel = window.getSelection();
     if (!sel || !sel.anchorNode) return;
@@ -239,6 +787,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const updated = editorRef.current.innerHTML.replace(regex, replaceText);
     const clean = sanitizeEditorHtml(updated);
     editorRef.current.innerHTML = clean;
+    hydrateEditorImages();
     const metrics = computeTextMetrics(clean);
     onUpdateDocument(doc.id, {
       content: clean,
@@ -291,8 +840,57 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     onUpdateDocument(doc.id, { properties: doc.properties.filter((_, i) => i !== index) });
   };
 
+  // Open Fullscreen ImageViewerModal starting at target <figure>
+  const openViewerForFigure = (figureEl: HTMLElement | null) => {
+    const root = editorRef.current;
+    if (!root) return;
+    const allFigs = Array.from(root.querySelectorAll<HTMLElement>('figure.ink-image-block'));
+    const items: ViewerImageItem[] = [];
+    let targetIdx = 0;
+
+    allFigs.forEach((fig) => {
+      const aid = fig.getAttribute('data-att-id');
+      const att = aid ? attachmentMap.get(aid) : undefined;
+      if (!att) return;
+      if (fig === figureEl) {
+        targetIdx = items.length;
+      }
+      const cap = fig.querySelector('figcaption.ink-image-caption')?.textContent || undefined;
+      items.push({ attachment: att, caption: cap });
+    });
+
+    if (items.length === 0) return;
+    setViewerImages(items);
+    setViewerInitialIndex(targetIdx);
+    setIsViewerOpen(true);
+  };
+
   const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    saveSelectionRange();
     const target = e.target as HTMLElement;
+
+    const figureEl = target.closest('figure.ink-image-block') as HTMLElement | null;
+    if (figureEl && editorRef.current?.contains(figureEl)) {
+      e.preventDefault();
+      if (target.closest('figcaption.ink-image-caption')) {
+        selectFigure(figureEl);
+        setIsEditingCaption(true);
+        return;
+      }
+      if (selectedFigureRef.current === figureEl) {
+        // Clicking an already-selected image opens fullscreen viewer
+        openViewerForFigure(figureEl);
+      } else {
+        selectFigure(figureEl);
+      }
+      return;
+    }
+
+    // Clicking outside image blocks deselects active image
+    if (selectedFigureRef.current) {
+      selectFigure(null);
+    }
+
     if (target.classList.contains('wiki-link-token')) {
       const raw = target.textContent?.replace(/^\[\[|\]\]$/g, '').trim();
       if (!raw) return;
@@ -311,8 +909,207 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   };
 
+  const handleEditorDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const figureEl = target.closest('figure.ink-image-block') as HTMLElement | null;
+    if (figureEl && !target.closest('figcaption.ink-image-caption')) {
+      e.preventDefault();
+      openViewerForFigure(figureEl);
+    }
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-image-toolbar="true"]')) {
+      return;
+    }
+    const fig = target.closest('figure.ink-image-block') as HTMLElement | null;
+    if (fig && editorRef.current?.contains(fig)) {
+      if (hoveredFigureRef.current !== fig) {
+        hoveredFigureRef.current = fig;
+        setHoveredMeta(readFigureMeta(fig));
+      }
+    } else if (hoveredFigureRef.current) {
+      hoveredFigureRef.current = null;
+      setHoveredMeta(null);
+    }
+  };
+
+  const handleCanvasMouseLeave = () => {
+    if (hoveredFigureRef.current) {
+      hoveredFigureRef.current = null;
+      setHoveredMeta(null);
+    }
+  };
+
+  // Determine which figure receives contextual toolbar actions (selected takes priority, else hovered)
+  const activeFigureEl =
+    (selectedFigureRef.current?.isConnected ? selectedFigureRef.current : null) ||
+    (hoveredFigureRef.current?.isConnected ? hoveredFigureRef.current : null);
+  const activeMeta = selectedMeta || hoveredMeta;
+
+  const mutateActiveFigure = (mutator: (fig: HTMLElement) => void) => {
+    const fig = activeFigureEl;
+    if (!fig) return;
+    mutator(fig);
+    hydrateEditorImages();
+    handleEditorInput();
+    if (selectedFigureRef.current === fig) {
+      setSelectedMeta(readFigureMeta(fig));
+    } else if (hoveredFigureRef.current === fig) {
+      setHoveredMeta(readFigureMeta(fig));
+    }
+  };
+
+  const handleSetImageSize = (size: ImageDisplaySize) => {
+    mutateActiveFigure((fig) => {
+      fig.setAttribute('data-size', size);
+      if (size !== 'custom') {
+        fig.removeAttribute('data-width');
+        fig.style.removeProperty('width');
+      }
+    });
+  };
+
+  const handleSetImageFit = (fit: ImageFitMode) => {
+    mutateActiveFigure((fig) => {
+      fig.setAttribute('data-fit', fit);
+    });
+  };
+
+  const handleSetImageAlign = (align: ImageAlignMode) => {
+    mutateActiveFigure((fig) => {
+      fig.setAttribute('data-align', align);
+    });
+  };
+
+  const handleSaveCaption = (value: string) => {
+    const fig = selectedFigureRef.current || activeFigureEl;
+    if (!fig) return;
+    selectFigure(fig);
+    const trimmed = value.trim().slice(0, 500);
+    let capEl = fig.querySelector('figcaption.ink-image-caption');
+    if (trimmed) {
+      if (!capEl) {
+        capEl = document.createElement('figcaption');
+        capEl.className = 'ink-image-caption';
+        fig.appendChild(capEl);
+      }
+      capEl.textContent = trimmed;
+    } else if (capEl) {
+      capEl.remove();
+    }
+    handleEditorInput();
+    setSelectedMeta(readFigureMeta(fig));
+  };
+
+  const handleRemoveActiveImage = () => {
+    const fig = activeFigureEl;
+    if (!fig) return;
+    if (selectedFigureRef.current === fig) selectFigure(null);
+    if (hoveredFigureRef.current === fig) {
+      hoveredFigureRef.current = null;
+      setHoveredMeta(null);
+    }
+    fig.remove();
+    handleEditorInput();
+  };
+
+  const handleCopyActiveImage = async () => {
+    if (!activeMeta) return;
+    const att = attachmentMap.get(activeMeta.attId);
+    if (!att) return;
+    try {
+      await copyAttachmentImageToClipboard(att);
+      setCopiedAttId(att.id);
+      window.setTimeout(() => setCopiedAttId(null), 1800);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Unable to copy image to clipboard.');
+    }
+  };
+
+  const handleTriggerReplaceImage = () => {
+    if (!activeFigureEl) return;
+    replaceTargetFigureRef.current = activeFigureEl;
+    replaceInputRef.current?.click();
+  };
+
+  // Interactive right-edge drag-to-resize handle
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const fig = activeFigureEl;
+    if (!fig || !editorRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    selectFigure(fig);
+
+    const startX = e.clientX;
+    const startWidth = fig.getBoundingClientRect().width;
+    const maxEditorWidth = Math.max(240, editorRef.current.clientWidth);
+    const align = (fig.getAttribute('data-align') || 'center') as ImageAlignMode;
+    const multiplier = align === 'center' ? 2 : 1;
+
+    setResizingWidthPx(Math.round(startWidth));
+
+    const onMove = (moveEv: PointerEvent) => {
+      const delta = (moveEv.clientX - startX) * multiplier;
+      const nextWidth = Math.round(
+        Math.min(maxEditorWidth, Math.max(160, startWidth + delta))
+      );
+      fig.setAttribute('data-size', 'custom');
+      fig.setAttribute('data-width', String(nextWidth));
+      fig.style.width = `${nextWidth}px`;
+      setResizingWidthPx(nextWidth);
+      setSelectedMeta(readFigureMeta(fig));
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizingWidthPx(null);
+      handleEditorInput();
+      setSelectedMeta(readFigureMeta(fig));
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   return (
     <div className="flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
+      {/* Hidden File Inputs */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          setShowImagePicker(false);
+          if (files.length > 0) {
+            void processAndInsertFiles(files);
+          }
+        }}
+      />
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          const targetFig = replaceTargetFigureRef.current;
+          replaceTargetFigureRef.current = null;
+          if (files.length > 0 && targetFig) {
+            void processAndInsertFiles([files[0]], { replaceTarget: targetFig });
+          }
+        }}
+      />
+
       {/* Editor Top Utility Bar */}
       <div className="no-print px-4 py-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
@@ -638,11 +1435,103 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
         <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
+        {/* Inline Image Insertion */}
+        <div className="relative">
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              saveSelectionRange();
+            }}
+            onClick={() => {
+              setShowWikiPicker(false);
+              setShowImagePicker((prev) => !prev);
+            }}
+            title="Insert inline reference image (or drag & drop / paste)"
+            className={`px-2 py-1 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+              showImagePicker
+                ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)] font-medium'
+                : 'text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)]'
+            }`}
+          >
+            <ImagePlus className="w-3.5 h-3.5" />
+            <span>Image</span>
+          </button>
+
+          {showImagePicker && (
+            <div className="absolute left-0 mt-1.5 w-72 sm:w-80 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl shadow-2xl p-3 z-40 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-heading)] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Insert Inline Image</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowImagePicker(false)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label="Close image picker"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2.5 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Choose from Device (JPG, PNG, WEBP)</span>
+              </button>
+
+              <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Tip: You can also drag &amp; drop multiple images or paste directly at your cursor.
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
+                  <span>Reuse from Vault ({reusableVaultImages.length})</span>
+                </div>
+                {reusableVaultImages.length === 0 ? (
+                  <div className="py-4 px-3 rounded-lg bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-center text-[11px] text-[var(--text-muted)]">
+                    No vault images yet — uploaded references appear here for instant reuse.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {reusableVaultImages.map((att) => {
+                      const { thumbUrl } = getCachedAttachmentUrls(att);
+                      return (
+                        <button
+                          key={att.id}
+                          type="button"
+                          onClick={() => void handleReuseVaultAttachment(att)}
+                          title={`Insert "${att.name}"`}
+                          className="group relative aspect-square rounded-md overflow-hidden border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-inset)] cursor-pointer transition-all"
+                        >
+                          <img
+                            src={thumbUrl}
+                            alt={att.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Wiki Link Insertion */}
         <div className="relative">
           <button
             type="button"
-            onClick={() => setShowWikiPicker(!showWikiPicker)}
+            onClick={() => {
+              setShowImagePicker(false);
+              setShowWikiPicker(!showWikiPicker);
+            }}
             className="px-2 py-1 rounded text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -758,9 +1647,63 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         </div>
       )}
 
+      {/* Upload Progress / Image Error Feedback Banner */}
+      {(uploadStatus || imageError) && (
+        <div className="no-print px-4 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 text-xs">
+          {uploadStatus ? (
+            <div className="flex items-center gap-3 flex-1 min-w-0">
+              <span className="text-[var(--text-primary)] truncate">{uploadStatus.label}</span>
+              <div className="w-36 h-1.5 rounded-full bg-[var(--bg-inset)] overflow-hidden shrink-0">
+                <div
+                  className="h-full bg-[var(--accent)] transition-all duration-150"
+                  style={{ width: `${uploadStatus.progress}%` }}
+                />
+              </div>
+              <span className="text-[11px] font-mono-tabular text-[var(--accent-text)]">
+                {uploadStatus.progress}%
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 w-full text-red-400">
+              <span>{imageError}</span>
+              <button
+                type="button"
+                onClick={() => setImageError(null)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Dismiss image error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Manuscript Scroll Area */}
-      <div className="flex-1 overflow-y-auto px-6 sm:px-10 lg:px-14 py-8">
-        <div className="max-w-3xl mx-auto space-y-6">
+      <div
+        ref={scrollAreaRef}
+        onDragOver={handleEditorDragOver}
+        onDragLeave={handleEditorDragLeave}
+        onDrop={handleEditorDrop}
+        className="relative flex-1 overflow-y-auto px-6 sm:px-10 lg:px-14 py-8"
+      >
+        <div
+          ref={canvasContainerRef}
+          onMouseMove={handleCanvasMouseMove}
+          onMouseLeave={handleCanvasMouseLeave}
+          className={`relative max-w-3xl mx-auto space-y-6 rounded-xl transition-all ${
+            isDraggingOver
+              ? 'ring-2 ring-dashed ring-[var(--accent)] bg-[var(--accent-soft)]/30 p-3 -m-3'
+              : ''
+          }`}
+        >
+          {isDraggingOver && (
+            <div className="no-print sticky top-2 z-30 mx-auto w-fit px-4 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold shadow-lg pointer-events-none flex items-center gap-2">
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>Drop image(s) to insert at cursor position</span>
+            </div>
+          )}
+
           <div className="space-y-2">
             <input
               type="text"
@@ -868,14 +1811,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             </div>
           )}
 
+          {/* Prose + Inline Image Editable Surface */}
           <div
             ref={editorRef}
             contentEditable
             suppressContentEditableWarning
             onInput={handleEditorInput}
             onKeyUp={handleEditorKeyUp}
+            onMouseUp={saveSelectionRange}
+            onFocus={saveSelectionRange}
+            onPaste={handleEditorPaste}
             onClick={handleEditorClick}
-            data-placeholder="Type # for heading, > for quote, or begin writing in English or বাংলা..."
+            onDoubleClick={handleEditorDoubleClick}
+            data-placeholder="Type # for heading, > for quote, drop/paste images, or begin writing in English or বাংলা..."
             style={{
               fontSize: `${preferences.fontSize}px`,
               lineHeight: preferences.lineHeight,
@@ -886,6 +1834,249 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             }}
             className="ink-editor-content min-h-[420px] text-[var(--text-primary)] pb-12 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--text-placeholder)]"
           />
+
+          {/* Contextual Image Toolbar & Interactive Resize Handle (Rendered ONLY on Hover/Select) */}
+          {activeMeta && activeFigureEl && (
+            <>
+              <div
+                data-image-toolbar="true"
+                style={{
+                  top: `${Math.max(4, activeMeta.rect.top - 42)}px`,
+                  left: `${Math.max(
+                    0,
+                    Math.min(
+                      (canvasContainerRef.current?.clientWidth || 720) - 320,
+                      activeMeta.rect.left
+                    )
+                  )}px`,
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className="no-print absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px] flex-wrap max-w-full"
+              >
+                {/* S / M / L Sizing */}
+                {(['small', 'medium', 'large'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => handleSetImageSize(sz)}
+                    title={`${sz.charAt(0).toUpperCase() + sz.slice(1)} size`}
+                    className={`px-1.5 py-1 rounded font-semibold uppercase transition-colors cursor-pointer ${
+                      activeMeta.size === sz
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    {sz[0]}
+                  </button>
+                ))}
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                {/* Fit / Crop */}
+                <button
+                  type="button"
+                  onClick={() => handleSetImageFit('fit')}
+                  title="Fit (Preserve Full Aspect)"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    activeMeta.fit === 'fit'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Maximize className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetImageFit('crop')}
+                  title="Crop (16:10 Frame)"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    activeMeta.fit === 'crop'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Crop className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                {/* Alignment */}
+                <button
+                  type="button"
+                  onClick={() => handleSetImageAlign('left')}
+                  title="Align Left"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    activeMeta.align === 'left'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetImageAlign('center')}
+                  title="Align Center"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    activeMeta.align === 'center'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignCenter className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetImageAlign('right')}
+                  title="Align Right"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    activeMeta.align === 'right'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignRight className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                {/* Add / Edit Caption */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectFigure(activeFigureEl);
+                    setIsEditingCaption((prev) => !prev);
+                  }}
+                  title="Add / Edit Caption"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    isEditingCaption || activeMeta.caption
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <MessageSquareText className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Copy Image */}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyActiveImage()}
+                  title="Copy Image to Clipboard"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  {copiedAttId === activeMeta.attId ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {/* Fullscreen Viewer */}
+                <button
+                  type="button"
+                  onClick={() => openViewerForFigure(activeFigureEl)}
+                  title="Open Fullscreen Viewer"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  <Expand className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Replace Image */}
+                <button
+                  type="button"
+                  onClick={handleTriggerReplaceImage}
+                  title="Replace Image"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Remove Image */}
+                <button
+                  type="button"
+                  onClick={handleRemoveActiveImage}
+                  title="Remove Image"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Interactive Right-Edge Drag-to-Resize Handle */}
+              <div
+                data-image-toolbar="true"
+                onPointerDown={handleResizePointerDown}
+                title="Drag to resize image"
+                style={{
+                  top: `${activeMeta.rect.top + Math.max(12, activeMeta.rect.height / 2 - 22)}px`,
+                  left: `${activeMeta.rect.left + activeMeta.rect.width - 7}px`,
+                }}
+                className="no-print absolute z-30 w-3.5 h-11 rounded-full bg-[var(--accent)] border-2 border-[var(--bg-surface)] shadow-md cursor-ew-resize flex items-center justify-center hover:scale-110 transition-transform"
+              />
+
+              {resizingWidthPx !== null && (
+                <div
+                  style={{
+                    top: `${activeMeta.rect.top + 8}px`,
+                    left: `${activeMeta.rect.left + activeMeta.rect.width - 64}px`,
+                  }}
+                  className="no-print absolute z-30 px-2 py-0.5 rounded bg-black/80 text-white text-[10px] font-mono-tabular pointer-events-none"
+                >
+                  {resizingWidthPx}px
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Independent Inline Caption Editor Bar */}
+          {selectedMeta && isEditingCaption && (
+            <div
+              style={{
+                top: `${selectedMeta.rect.bottom + 8}px`,
+                left: `${selectedMeta.rect.left}px`,
+                width: `${Math.max(260, selectedMeta.rect.width)}px`,
+              }}
+              className="no-print absolute z-30 p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 max-w-full"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={captionDraft}
+                maxLength={500}
+                placeholder="Write optional image caption..."
+                onChange={(e) => {
+                  setCaptionDraft(e.target.value);
+                  handleSaveCaption(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    e.preventDefault();
+                    setIsEditingCaption(false);
+                  }
+                }}
+                className="flex-1 min-w-0 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              />
+              {captionDraft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaptionDraft('');
+                    handleSaveCaption('');
+                  }}
+                  className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsEditingCaption(false)}
+                className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          )}
 
           {(backlinks.length > 0 || outgoingLinks.length > 0) && (
             <div className="pt-6 border-t border-[var(--border-hairline)] space-y-4">
@@ -934,6 +2125,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           Updated {formatRelativeDate(doc.updatedAt)}
         </span>
       </div>
+
+      {/* Fullscreen Image Viewer Modal */}
+      <ImageViewerModal
+        isOpen={isViewerOpen}
+        images={viewerImages}
+        initialIndex={viewerInitialIndex}
+        onClose={() => setIsViewerOpen(false)}
+      />
     </div>
   );
 };

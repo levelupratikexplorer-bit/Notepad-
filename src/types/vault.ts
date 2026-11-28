@@ -45,6 +45,7 @@ export interface DeletedCloudIds {
   documents: string[];
   stories: string[];
   folders: string[];
+  attachments?: string[];
 }
 
 export interface Folder {
@@ -59,6 +60,24 @@ export interface Folder {
 export interface DocumentProperty {
   key: string;
   value: string;
+}
+
+export type ImageDisplaySize = 'small' | 'medium' | 'large' | 'custom';
+export type ImageFitMode = 'fit' | 'crop';
+export type ImageAlignMode = 'left' | 'center' | 'right';
+
+export interface VaultAttachment {
+  id: string;
+  name: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  width: number;
+  height: number;
+  sizeBytes: number;
+  dataUrl: string;
+  thumbnailDataUrl: string;
+  noteIds: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface VaultDocument {

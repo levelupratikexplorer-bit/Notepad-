@@ -349,6 +349,76 @@ service cloud.firestore {
         data.lastActiveAt is timestamp;
     }
 
+    function isValidAttachment(data, userId, attachmentId) {
+      return data.keys().hasAll([
+          'userUid',
+          'clientId',
+          'name',
+          'mimeType',
+          'width',
+          'height',
+          'sizeBytes',
+          'dataUrl',
+          'thumbnailDataUrl',
+          'noteIds',
+          'deleted',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid',
+          'clientId',
+          'name',
+          'mimeType',
+          'width',
+          'height',
+          'sizeBytes',
+          'dataUrl',
+          'thumbnailDataUrl',
+          'noteIds',
+          'deleted',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userUid == userId &&
+        isValidId(data.userUid) &&
+        data.clientId == attachmentId &&
+        isValidId(data.clientId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 260 &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.width is number &&
+        data.width >= 1 &&
+        data.width <= 20000 &&
+        data.height is number &&
+        data.height >= 1 &&
+        data.height <= 20000 &&
+        data.sizeBytes is number &&
+        data.sizeBytes >= 1 &&
+        data.sizeBytes <= 1000000 &&
+        data.dataUrl is string &&
+        data.dataUrl.size() >= 1 &&
+        data.dataUrl.size() <= 650000 &&
+        data.thumbnailDataUrl is string &&
+        data.thumbnailDataUrl.size() >= 1 &&
+        data.thumbnailDataUrl.size() <= 120000 &&
+        data.noteIds is list &&
+        data.noteIds.size() <= 200 &&
+        (data.noteIds.size() == 0 || data.noteIds[0] is string) &&
+        data.deleted is bool &&
+        data.clientCreatedAt is string &&
+        data.clientCreatedAt.size() <= 64 &&
+        data.clientUpdatedAt is string &&
+        data.clientUpdatedAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId}/private/{profileDocId} {
       allow get: if isOwner(userId) && profileDocId == 'profile';
       allow list: if isOwner(userId) && resource.data.uid == userId;
@@ -513,6 +583,49 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'lastActiveAt'])
         );
       allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+
+    match /users/{userId}/attachments/{attachmentId} {
+      allow get: if isOwner(userId) && isValidId(attachmentId);
+      allow list: if isOwner(userId) && resource.data.userUid == userId;
+      allow create: if isOwner(userId) &&
+        isValidId(attachmentId) &&
+        isValidAttachment(incoming(), userId, attachmentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(attachmentId) &&
+        isValidAttachment(incoming(), userId, attachmentId) &&
+        incoming().userUid == existing().userUid &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'mimeType',
+            'width',
+            'height',
+            'sizeBytes',
+            'dataUrl',
+            'thumbnailDataUrl',
+            'noteIds',
+            'deleted',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'noteIds',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'deleted',
+            'clientUpdatedAt',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isOwner(userId) && isValidId(attachmentId);
     }
   }
 }
