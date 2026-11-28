@@ -6,7 +6,7 @@ import {
   encryptJsonWithStandalonePassphrase,
   encryptWithStandalonePassphrase,
 } from './cryptoVault';
-import { htmlToPlainText } from './textMetrics';
+import { htmlToPlainText, sanitizeEditorHtml } from './textMetrics';
 
 function escapeXml(str: string): string {
   return str
@@ -46,6 +46,79 @@ export function exportDocumentAsMarkdown(doc: VaultDocument) {
 
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
   triggerDownload(blob, `${safeFileName(doc.title)}.md`);
+}
+
+export function exportDocumentAsHtml(
+  doc: VaultDocument,
+  attachments: VaultAttachment[] = []
+) {
+  const clean = sanitizeEditorHtml(doc.content);
+  let hydrated = clean;
+  if (typeof DOMParser !== 'undefined') {
+    const map = new Map(attachments.map((a) => [a.id, a]));
+    const parsed = new DOMParser().parseFromString(clean, 'text/html');
+    parsed.querySelectorAll<HTMLElement>('figure.ink-image-block').forEach((fig) => {
+      const size = fig.getAttribute('data-size');
+      const customW = Number(fig.getAttribute('data-width'));
+      if (size === 'custom' && Number.isFinite(customW) && customW >= 100) {
+        fig.style.width = `${Math.round(customW)}px`;
+      }
+      const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
+      const aid = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
+      const att = aid ? map.get(aid) : undefined;
+      if (img && att) {
+        img.setAttribute('src', att.dataUrl);
+      }
+    });
+    hydrated = parsed.body.innerHTML;
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeXml(doc.title || 'Untitled Manuscript')}</title>
+<style>
+  body { font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, sans-serif; background: #F4F7F4; color: #18241E; margin: 0; padding: 2rem 1.25rem; line-height: 1.75; font-size: 17px; }
+  main { max-width: 760px; margin: 0 auto; background: #ffffff; padding: 2.5rem; border-radius: 14px; border: 1px solid rgba(24,36,30,0.1); }
+  h1.doc-title { font-family: Georgia, serif; font-size: 2.2rem; margin: 0 0 0.35rem; color: #111D17; }
+  p.doc-sub { color: #4A5D53; margin: 0 0 1.5rem; font-size: 0.95rem; }
+  .ink-editor-content { display: flow-root; }
+  .ink-editor-content::after { content: ''; display: table; clear: both; }
+  .ink-editor-content p { margin: 0.55rem 0; }
+  figure.ink-image-block { display: block; border-radius: 12px; border: 1px solid rgba(24,36,30,0.12); overflow: hidden; margin: 1.25rem auto; max-width: 100%; background: #ffffff; }
+  figure.ink-image-block[data-align='left'] { float: left; clear: left; margin: 0.3rem 20px 12px 0; max-width: 45%; }
+  figure.ink-image-block[data-align='right'] { float: right; clear: right; margin: 0.3rem 0 12px 20px; max-width: 45%; }
+  figure.ink-image-block[data-align='center'] { float: none; clear: both; margin: 1.25rem auto; }
+  figure.ink-image-block[data-size='25'], figure.ink-image-block[data-size='small'] { width: 25%; }
+  figure.ink-image-block[data-size='medium'] { width: 45%; }
+  figure.ink-image-block[data-size='50'] { width: 50%; max-width: 50%; }
+  figure.ink-image-block[data-size='75'], figure.ink-image-block[data-size='large'] { width: 75%; max-width: 75%; }
+  figure.ink-image-block[data-size='100'] { float: none !important; clear: both !important; width: 100%; max-width: 100%; margin: 1.25rem auto; }
+  figure.ink-image-block[data-size='custom'] { max-width: 100%; }
+  figure.ink-image-block img { display: block; width: 100%; height: auto; }
+  figure.ink-image-block[data-fit='crop'] img { aspect-ratio: 16 / 10; object-fit: cover; }
+  figcaption.ink-image-caption { padding: 0.55rem 0.85rem; font-size: 0.8rem; color: #4A5D53; text-align: center; border-top: 1px solid rgba(24,36,30,0.08); }
+  @media (max-width: 599px) {
+    main { padding: 1.25rem; }
+    figure.ink-image-block[data-align='left'], figure.ink-image-block[data-align='right'], figure.ink-image-block[data-align='center'] {
+      float: none !important; clear: both !important; width: 100% !important; max-width: 100% !important; margin: 1rem auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <main>
+    <h1 class="doc-title">${escapeXml(doc.title || 'Untitled Manuscript')}</h1>
+    ${doc.subtitle ? `<p class="doc-sub">${escapeXml(doc.subtitle)}</p>` : ''}
+    <div class="ink-editor-content">${hydrated}</div>
+  </main>
+</body>
+</html>`;
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  triggerDownload(blob, `${safeFileName(doc.title)}.html`);
 }
 
 /**

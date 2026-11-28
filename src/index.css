@@ -108,6 +108,13 @@
 .ink-editor-content {
   outline: none;
   font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', sans-serif;
+  display: flow-root;
+}
+
+.ink-editor-content::after {
+  content: '';
+  display: table;
+  clear: both;
 }
 
 .ink-editor-content h1 {
@@ -136,7 +143,8 @@
   margin: 0.9rem 0 0.4rem;
 }
 
-.ink-editor-content p {
+.ink-editor-content p,
+.ink-editor-content > div {
   margin: 0.55rem 0;
 }
 
@@ -186,7 +194,7 @@
   border: 1.5px solid var(--border-subtle);
   background-color: var(--bg-surface);
   overflow: hidden;
-  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
   user-select: none;
 }
 
@@ -199,35 +207,82 @@
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+/* Alignment & Text Wrapping */
+.ink-editor-content figure.ink-image-block[data-align='left'] {
+  float: left;
+  clear: left;
+  margin: 0.3rem 20px 12px 0;
+  max-width: 45%;
+}
+
+.ink-editor-content figure.ink-image-block[data-align='right'] {
+  float: right;
+  clear: right;
+  margin: 0.3rem 0 12px 20px;
+  max-width: 45%;
+}
+
+.ink-editor-content figure.ink-image-block[data-align='center'] {
+  float: none;
+  clear: both;
+  margin: 1.25rem auto;
+}
+
+/* Width Presets */
+.ink-editor-content figure.ink-image-block[data-size='25'],
 .ink-editor-content figure.ink-image-block[data-size='small'] {
-  width: min(290px, 100%);
+  width: 25%;
 }
 
 .ink-editor-content figure.ink-image-block[data-size='medium'] {
-  width: min(520px, 100%);
+  width: 45%;
 }
 
+.ink-editor-content figure.ink-image-block[data-size='50'] {
+  width: 50%;
+  max-width: 50%;
+}
+
+.ink-editor-content figure.ink-image-block[data-size='75'],
 .ink-editor-content figure.ink-image-block[data-size='large'] {
+  width: 75%;
+  max-width: 75%;
+}
+
+.ink-editor-content figure.ink-image-block[data-size='100'] {
+  float: none !important;
+  clear: both !important;
   width: 100%;
+  max-width: 100%;
+  margin: 1.25rem auto;
 }
 
 .ink-editor-content figure.ink-image-block[data-size='custom'] {
   max-width: 100%;
 }
 
-.ink-editor-content figure.ink-image-block[data-align='left'] {
-  margin-left: 0;
-  margin-right: auto;
+/* Center mode allows wider default sizes cleanly */
+.ink-editor-content figure.ink-image-block[data-align='center'][data-size='medium'] {
+  width: min(520px, 100%);
+  max-width: 100%;
 }
 
-.ink-editor-content figure.ink-image-block[data-align='center'] {
-  margin-left: auto;
-  margin-right: auto;
+.ink-editor-content figure.ink-image-block[data-align='center'][data-size='large'] {
+  width: 100%;
+  max-width: 100%;
 }
 
-.ink-editor-content figure.ink-image-block[data-align='right'] {
-  margin-left: auto;
-  margin-right: 0;
+/* On narrow screens (<600px), stop floating and stack full-width centered */
+@media screen and (max-width: 599px) {
+  .ink-editor-content figure.ink-image-block[data-align='left'],
+  .ink-editor-content figure.ink-image-block[data-align='right'],
+  .ink-editor-content figure.ink-image-block[data-align='center'] {
+    float: none !important;
+    clear: both !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 1rem auto !important;
+  }
 }
 
 .ink-editor-content figure.ink-image-block img {

@@ -15,11 +15,17 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
 
     const map = new Map(attachments.map((a) => [a.id, a]));
     const parsed = new DOMParser().parseFromString(clean, 'text/html');
-    parsed.querySelectorAll('img[data-att-id]').forEach((el) => {
-      const attId = el.getAttribute('data-att-id');
+    parsed.querySelectorAll<HTMLElement>('figure.ink-image-block').forEach((fig) => {
+      const size = fig.getAttribute('data-size');
+      const customW = Number(fig.getAttribute('data-width'));
+      if (size === 'custom' && Number.isFinite(customW) && customW >= 100) {
+        fig.style.width = `${Math.round(customW)}px`;
+      }
+      const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
+      const attId = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
       const att = attId ? map.get(attId) : undefined;
-      if (att) {
-        el.setAttribute('src', att.dataUrl);
+      if (img && att) {
+        img.setAttribute('src', att.dataUrl);
       }
     });
     return parsed.body.innerHTML;

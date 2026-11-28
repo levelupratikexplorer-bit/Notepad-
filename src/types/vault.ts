@@ -62,7 +62,15 @@ export interface DocumentProperty {
   value: string;
 }
 
-export type ImageDisplaySize = 'small' | 'medium' | 'large' | 'custom';
+export type ImageDisplaySize =
+  | 'small'
+  | 'medium'
+  | 'large'
+  | 'custom'
+  | '25'
+  | '50'
+  | '75'
+  | '100';
 export type ImageFitMode = 'fit' | 'crop';
 export type ImageAlignMode = 'left' | 'center' | 'right';
 

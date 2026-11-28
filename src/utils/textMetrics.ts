@@ -152,7 +152,16 @@ export function sanitizeEditorHtml(html: string): string {
     'FIGCAPTION',
   ]);
 
-  const validSizes = new Set(['small', 'medium', 'large', 'custom']);
+  const validSizes = new Set([
+    'small',
+    'medium',
+    'large',
+    'custom',
+    '25',
+    '50',
+    '75',
+    '100',
+  ]);
   const validFits = new Set(['fit', 'crop']);
   const validAligns = new Set(['left', 'center', 'right']);
 
@@ -186,7 +195,7 @@ export function sanitizeEditorHtml(html: string): string {
           const align = validAligns.has(rawAlign) ? rawAlign : 'center';
           const rawWidth = Number(el.getAttribute('data-width'));
           const widthVal =
-            Number.isFinite(rawWidth) && rawWidth >= 140 && rawWidth <= 1200
+            Number.isFinite(rawWidth) && rawWidth >= 100 && rawWidth <= 1200
               ? String(Math.round(rawWidth))
               : '';
 
