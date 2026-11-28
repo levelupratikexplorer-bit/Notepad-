@@ -20,6 +20,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { DashboardView } from './components/DashboardView';
 import { GraphView } from './components/GraphView';
 import { MigrationModal } from './components/MigrationModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PrintSheet } from './components/PrintSheet';
 import { QuickIdeaModal } from './components/QuickIdeaModal';
 import { RichTextEditorPane } from './components/RichTextEditorPane';
@@ -502,12 +503,19 @@ export default function App() {
       setSyncStatus('syncing');
       setSyncError(null);
       try {
-        const [accountRes, sessionList] = await Promise.all([
-          fetchAccountProfile(user),
-          heartbeatSession(user),
-        ]);
+        const accountRes = await fetchAccountProfile(user);
         setCloudProfile(accountRes.profile);
-        setSessions(sessionList);
+        setSessions(accountRes.sessions);
+
+        try {
+          const sessionList = await heartbeatSession(user);
+          setSessions(sessionList);
+        } catch (hbErr) {
+          if (hbErr instanceof SessionRevokedError) {
+            throw hbErr;
+          }
+          console.warn('Device session heartbeat failed:', hbErr);
+        }
 
         // Flush any pending offline edits for this uid before pulling
         const pendingQueue = loadOfflineQueue(user.uid);
@@ -1271,8 +1279,10 @@ export default function App() {
                 </span>
               </button>
 
-              {/* Zone 3: Sync Status, Theme Toggle, Account & Primary Action */}
+              {/* Zone 3: Sync Status, Install App, Theme Toggle, Account & Primary Action */}
               <div className="flex items-center gap-2 shrink-0">
+                <PWAInstallButton variant="header" />
+
                 {/* Sync Status Indicator */}
                 <button
                   type="button"
@@ -1768,6 +1778,9 @@ export default function App() {
           </button>
         )}
       </div>
+
+      {/* Offline connectivity indicator */}
+      <OfflineIndicator />
 
       {/* Printable Manuscript Overlay for PDF Export */}
       <PrintSheet doc={printDoc} />

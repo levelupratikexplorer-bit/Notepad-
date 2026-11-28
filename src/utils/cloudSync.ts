@@ -1,8 +1,11 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
+  type DocumentReference,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -196,6 +199,14 @@ function toIso(val: unknown, fallback?: string): string {
     return val;
   }
   return fallback || new Date().toISOString();
+}
+
+async function getDocPreferServer(ref: DocumentReference) {
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return await getDoc(ref);
+  }
 }
 
 export function getSavedTheme(): ThemeMode {
@@ -464,7 +475,7 @@ async function ensureUserProfile(
   const profileRef = doc(db, 'users', uid, 'private', 'profile');
 
   try {
-    const snap = await getDoc(profileRef);
+    const snap = await getDocPreferServer(profileRef);
     if (!snap.exists()) {
       const theme: ThemeMode = overrides?.theme === 'light' ? 'light' : getSavedTheme();
       const preferences = sanitizePrefs(overrides?.preferences || DEFAULT_PREFS);
@@ -579,8 +590,8 @@ export async function heartbeatSession(user: User): Promise<DeviceSession[]> {
     typeof navigator !== 'undefined' ? String(navigator.userAgent || 'Browser').slice(0, 500) : 'Browser';
 
   try {
-    const snap = await getDoc(sessionRef);
-    if (!snap.exists()) {
+    const snap = await getDocPreferServer(sessionRef);
+    const writeNewSession = async () => {
       await setDoc(sessionRef, {
         userUid: uid,
         sessionId,
@@ -590,17 +601,35 @@ export async function heartbeatSession(user: User): Promise<DeviceSession[]> {
         createdAt: serverTimestamp(),
         lastActiveAt: serverTimestamp(),
       });
+    };
+
+    if (!snap.exists()) {
+      await writeNewSession();
     } else {
       const cur = snap.data() as Record<string, unknown>;
       if (cur.revoked) {
         throw new SessionRevokedError();
       }
-      await updateDoc(sessionRef, {
-        deviceLabel,
-        userAgent,
-        revoked: false,
-        lastActiveAt: serverTimestamp(),
-      });
+      const hasValidShape =
+        cur.userUid === uid &&
+        cur.sessionId === sessionId &&
+        typeof cur.userAgent === 'string' &&
+        typeof cur.revoked === 'boolean' &&
+        (cur.createdAt instanceof Timestamp ||
+          (Boolean(cur.createdAt) &&
+            typeof (cur.createdAt as { toDate?: () => Date }).toDate === 'function'));
+
+      if (!hasValidShape) {
+        await deleteDoc(sessionRef);
+        await writeNewSession();
+      } else {
+        await updateDoc(sessionRef, {
+          deviceLabel,
+          userAgent,
+          revoked: false,
+          lastActiveAt: serverTimestamp(),
+        });
+      }
     }
   } catch (err) {
     if (err instanceof SessionRevokedError) throw err;
@@ -620,7 +649,7 @@ export async function revokeSession(
   const sessionRef = doc(db, 'users', uid, 'sessions', safeSessId);
 
   try {
-    const snap = await getDoc(sessionRef);
+    const snap = await getDocPreferServer(sessionRef);
     if (snap.exists()) {
       await updateDoc(sessionRef, {
         revoked: true,
@@ -716,7 +745,7 @@ async function upsertFolderDoc(uid: string, f: Folder) {
   const ref = doc(db, 'users', uid, 'folders', folderId);
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocPreferServer(ref);
     const parentId = f.parentId ? sanitizeId(f.parentId, 'folder') : null;
     if (!snap.exists()) {
       await setDoc(ref, {
@@ -771,7 +800,7 @@ async function upsertStoryDoc(uid: string, s: StoryProject) {
   };
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocPreferServer(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         userUid: uid,
@@ -823,7 +852,7 @@ async function upsertVaultDoc(
   };
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocPreferServer(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         userUid: uid,
@@ -1010,7 +1039,7 @@ export async function pushCloudSync(
     // Bump lastSyncAt
     const profileRef = doc(db, 'users', uid, 'private', 'profile');
     try {
-      const snap = await getDoc(profileRef);
+      const snap = await getDocPreferServer(profileRef);
       if (!snap.exists()) {
         await ensureUserProfile(user);
       } else {

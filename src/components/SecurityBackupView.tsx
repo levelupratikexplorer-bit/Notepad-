@@ -29,6 +29,7 @@ import {
   importEncryptedZipBackup,
 } from '../utils/exportDocuments';
 import { formatRelativeDate } from '../utils/textMetrics';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SecurityBackupViewProps {
   vaultData: VaultData;
@@ -494,6 +495,9 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Section 0.5: Install App & Home Screen Icon */}
+        <PWAInstallButton variant="card" />
 
         {/* Section 1: Encryption & Master Password */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

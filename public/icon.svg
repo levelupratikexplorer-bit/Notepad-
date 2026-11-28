@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#111A19" />
+  <rect x="16" y="16" width="480" height="480" rx="96" stroke="#2E4A3E" stroke-width="4" />
+  <defs>
+    <linearGradient id="penGrad" x1="128" y1="96" x2="384" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6DD5A0" />
+      <stop offset="50%" stop-color="#EAF1ED" />
+      <stop offset="100%" stop-color="#489B73" />
+    </linearGradient>
+  </defs>
+  <!-- Open manuscript pages -->
+  <path
+    d="M116 168C164 168 206 184 226 206M396 168C348 168 306 184 286 206"
+    stroke="url(#penGrad)"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M116 168V336C164 336 212 356 256 392C300 356 348 336 396 336V168"
+    stroke="url(#penGrad)"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M144 196V312C182 316 218 334 256 364C294 334 330 316 368 312V196"
+    stroke="#5FB388"
+    stroke-width="10"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.75"
+  />
+  <!-- Fountain pen nib -->
+  <path
+    d="M256 102L308 204L282 264H230L204 204L256 102Z"
+    fill="#111A19"
+    stroke="url(#penGrad)"
+    stroke-width="14"
+    stroke-linejoin="round"
+  />
+  <line x1="256" y1="108" x2="256" y2="188" stroke="#EAF1ED" stroke-width="10" stroke-linecap="round" />
+  <circle cx="256" cy="202" r="14" fill="#111A19" stroke="#6DD5A0" stroke-width="10" />
+  <rect x="220" y="264" width="72" height="24" rx="6" fill="#111A19" stroke="url(#penGrad)" stroke-width="12" />
+  <path d="M236 288V376M276 288V376" stroke="#5FB388" stroke-width="12" stroke-linecap="round" />
+</svg>
