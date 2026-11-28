@@ -174,6 +174,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [hoveredMeta, setHoveredMeta] = useState<ImageBlockMeta | null>(null);
   const [isEditingCaption, setIsEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
+  const isComposingCaptionRef = useRef(false);
   const [resizingWidthPx, setResizingWidthPx] = useState<number | null>(null);
 
   // Fullscreen image viewer state
@@ -308,6 +309,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     } else if (
       editorRef.current &&
       document.activeElement !== editorRef.current &&
+      !canvasContainerRef.current?.contains(document.activeElement) &&
       !pendingPatchRef.current
     ) {
       const cleanIncoming = sanitizeEditorHtml(doc.content);
@@ -415,7 +417,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
   const selectFigure = useCallback(
     (figureEl: HTMLElement | null) => {
-      if (selectedFigureRef.current && selectedFigureRef.current !== figureEl) {
+      const isSameFigure = selectedFigureRef.current === figureEl;
+      if (selectedFigureRef.current && !isSameFigure) {
         selectedFigureRef.current.classList.remove('is-selected');
       }
       selectedFigureRef.current = figureEl;
@@ -423,7 +426,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         figureEl.classList.add('is-selected');
         const meta = readFigureMeta(figureEl);
         setSelectedMeta(meta);
-        setCaptionDraft(meta?.caption || '');
+        if (!isSameFigure) {
+          setCaptionDraft(meta?.caption || '');
+        }
       } else {
         setSelectedMeta(null);
         setIsEditingCaption(false);
@@ -1159,7 +1164,13 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const handleSaveCaption = (value: string) => {
     const fig = selectedFigureRef.current || activeFigureEl;
     if (!fig) return;
-    selectFigure(fig);
+    if (selectedFigureRef.current !== fig) {
+      if (selectedFigureRef.current) {
+        selectedFigureRef.current.classList.remove('is-selected');
+      }
+      selectedFigureRef.current = fig;
+      fig.classList.add('is-selected');
+    }
     const trimmed = value.trim().slice(0, 500);
     let capEl = fig.querySelector('figcaption.ink-image-caption');
     if (trimmed) {
@@ -2234,54 +2245,97 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           )}
 
           {/* Independent Inline Caption Editor Bar */}
-          {selectedMeta && isEditingCaption && (
-            <div
-              style={{
-                top: `${selectedMeta.rect.bottom + 8}px`,
-                left: `${selectedMeta.rect.left}px`,
-                width: `${Math.max(260, selectedMeta.rect.width)}px`,
-              }}
-              className="no-print absolute z-30 p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 max-w-full"
-            >
-              <input
-                type="text"
-                autoFocus
-                value={captionDraft}
-                maxLength={500}
-                placeholder="Write optional image caption..."
-                onChange={(e) => {
-                  setCaptionDraft(e.target.value);
-                  handleSaveCaption(e.target.value);
+          {selectedMeta && isEditingCaption && (() => {
+            const containerWidth = canvasContainerRef.current?.clientWidth || 720;
+            const barWidth = Math.min(
+              containerWidth,
+              Math.max(260, selectedMeta.rect.width)
+            );
+            const barLeft = Math.max(
+              0,
+              Math.min(containerWidth - barWidth, selectedMeta.rect.left)
+            );
+            return (
+              <div
+                style={{
+                  top: `${selectedMeta.rect.bottom + 8}px`,
+                  left: `${barLeft}px`,
+                  width: `${barWidth}px`,
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === 'Escape') {
-                    e.preventDefault();
-                    setIsEditingCaption(false);
-                  }
-                }}
-                className="flex-1 min-w-0 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
-              />
-              {captionDraft && (
+                className="no-print absolute z-30 p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 max-w-full"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={captionDraft}
+                  maxLength={500}
+                  placeholder="Write optional image caption..."
+                  onCompositionStart={() => {
+                    isComposingCaptionRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingCaptionRef.current = false;
+                    const nextVal = e.currentTarget.value;
+                    setCaptionDraft(nextVal);
+                    handleSaveCaption(nextVal);
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setCaptionDraft(nextVal);
+                    if (!isComposingCaptionRef.current) {
+                      handleSaveCaption(nextVal);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    isComposingCaptionRef.current = false;
+                    const finalVal = e.currentTarget.value;
+                    setCaptionDraft(finalVal);
+                    handleSaveCaption(finalVal);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isComposingCaptionRef.current) {
+                      e.preventDefault();
+                      const finalVal = e.currentTarget.value;
+                      setCaptionDraft(finalVal);
+                      handleSaveCaption(finalVal);
+                      setIsEditingCaption(false);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      isComposingCaptionRef.current = false;
+                      setIsEditingCaption(false);
+                    }
+                  }}
+                  className="flex-1 min-w-0 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                />
+                {captionDraft && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      isComposingCaptionRef.current = false;
+                      setCaptionDraft('');
+                      handleSaveCaption('');
+                    }}
+                    className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
-                    setCaptionDraft('');
-                    handleSaveCaption('');
+                    isComposingCaptionRef.current = false;
+                    handleSaveCaption(captionDraft);
+                    setIsEditingCaption(false);
                   }}
-                  className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold cursor-pointer"
                 >
-                  Clear
+                  Done
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsEditingCaption(false)}
-                className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold cursor-pointer"
-              >
-                Done
-              </button>
-            </div>
-          )}
+              </div>
+            );
+          })()}
 
           {(backlinks.length > 0 || outgoingLinks.length > 0) && (
             <div className="pt-6 border-t border-[var(--border-hairline)] space-y-4">
