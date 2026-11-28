@@ -3,13 +3,16 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Bold,
   Check,
   ChevronDown,
   ChevronUp,
   Columns2,
+  Columns3,
   Copy,
   Crop,
   Download,
@@ -1205,16 +1208,32 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     savedRangeRef.current = range.cloneRange();
   }, []);
 
-  const ensureTextBlockAfterFigure = useCallback((fig: HTMLElement): HTMLElement => {
-    const nextEl = fig.nextElementSibling as HTMLElement | null;
-    if (nextEl && !nextEl.classList.contains('ink-image-block')) {
-      return nextEl;
-    }
-    const p = document.createElement('p');
-    p.appendChild(document.createElement('br'));
-    fig.after(p);
-    return p;
-  }, []);
+  const ensureTextBlockAfterFigure = useCallback(
+    (fig: HTMLElement, skipConsecutiveFloats = false): HTMLElement => {
+      let anchor: HTMLElement = fig;
+      if (skipConsecutiveFloats) {
+        let probe = anchor.nextElementSibling as HTMLElement | null;
+        while (
+          probe &&
+          isImageBlockOrRow(probe) &&
+          (probe.getAttribute('data-align') === 'left' ||
+            probe.getAttribute('data-align') === 'right')
+        ) {
+          anchor = probe;
+          probe = anchor.nextElementSibling as HTMLElement | null;
+        }
+      }
+      const nextEl = anchor.nextElementSibling as HTMLElement | null;
+      if (nextEl && !isImageBlockOrRow(nextEl)) {
+        return nextEl;
+      }
+      const p = document.createElement('p');
+      p.appendChild(document.createElement('br'));
+      anchor.after(p);
+      return p;
+    },
+    []
+  );
 
   const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
     saveSelectionRange();
@@ -1261,27 +1280,60 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       return;
     }
 
-    // Side-space click handling: when clicking the empty horizontal space beside a floated image or row
+    // Side-space click handling: clicking the empty horizontal space beside a floated or shrunk image/row
     if (root && target === root) {
-      const floatedBlocks = Array.from(
-        root.querySelectorAll<HTMLElement>(
-          "figure.ink-image-block[data-align='left'], figure.ink-image-block[data-align='right'], div.ink-image-row[data-align='left'], div.ink-image-row[data-align='right']"
-        )
-      ).filter((el) => !el.parentElement?.classList.contains('ink-image-row'));
+      const editorWidth = Math.max(240, root.clientWidth);
+      const topBlocks = Array.from(root.children).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && isImageBlockOrRow(el)
+      );
 
-      const adjacentBlock = floatedBlocks.find((blk) => {
+      const adjacentBlock = topBlocks.find((blk) => {
         if (blk.getAttribute('data-size') === '100') return false;
         const rect = blk.getBoundingClientRect();
-        const align = blk.getAttribute('data-align');
+        const align = blk.getAttribute('data-align') || 'center';
         const withinY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
         if (!withinY) return false;
-        return align === 'right' ? e.clientX < rect.left : e.clientX > rect.right;
+        if (align === 'right') return e.clientX < rect.left;
+        if (align === 'left') return e.clientX > rect.right;
+        // Shrunk centered image/row (<= 82% width): clicking left or right side floats it so user can write beside it
+        if (rect.width <= editorWidth * 0.82) {
+          return e.clientX < rect.left || e.clientX > rect.right;
+        }
+        return false;
       });
 
       if (adjacentBlock) {
-        // Find an existing wrapping text block following this floated block closest to click Y
+        if ((adjacentBlock.getAttribute('data-align') || 'center') === 'center') {
+          const rect = adjacentBlock.getBoundingClientRect();
+          const nextAlign: ImageAlignMode = e.clientX > rect.right ? 'left' : 'right';
+          adjacentBlock.setAttribute('data-align', nextAlign);
+          const curPct = Number(adjacentBlock.getAttribute('data-pct'));
+          if (!Number.isFinite(curPct) || curPct < 15) {
+            const pct = Math.max(
+              25,
+              Math.min(75, Math.round((rect.width / editorWidth) * 100))
+            );
+            adjacentBlock.setAttribute('data-size', 'custom');
+            adjacentBlock.setAttribute('data-pct', String(pct));
+          }
+          hydrateEditorImages();
+        }
+
+        // Skip past consecutive floated siblings so text flows beside/between them cleanly
+        let tailAnchor: HTMLElement = adjacentBlock;
+        let nextCheck = tailAnchor.nextElementSibling as HTMLElement | null;
+        while (
+          nextCheck &&
+          isImageBlockOrRow(nextCheck) &&
+          (nextCheck.getAttribute('data-align') === 'left' ||
+            nextCheck.getAttribute('data-align') === 'right')
+        ) {
+          tailAnchor = nextCheck;
+          nextCheck = tailAnchor.nextElementSibling as HTMLElement | null;
+        }
+
         let candidate: HTMLElement | null = null;
-        let sibling = adjacentBlock.nextElementSibling as HTMLElement | null;
+        let sibling = tailAnchor.nextElementSibling as HTMLElement | null;
         while (sibling && !isImageBlockOrRow(sibling)) {
           const sibRect = sibling.getBoundingClientRect();
           if (sibRect.top <= e.clientY + 10) {
@@ -1294,11 +1346,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         }
 
         if (!candidate) {
-          const nextBlock = ensureTextBlockAfterFigure(adjacentBlock);
+          const nextBlock = ensureTextBlockAfterFigure(tailAnchor, true);
           placeCaretInBlock(nextBlock, false);
           handleEditorInput();
         } else {
-          placeCaretInBlock(candidate, true);
+          placeCaretInBlock(candidate, Boolean((candidate.textContent || '').trim()));
         }
       }
     }
@@ -1621,27 +1673,39 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         : null;
       if (rowEl) {
         rowEl.setAttribute('data-align', align);
-        const curPct = Number(rowEl.getAttribute('data-pct'));
+        const rawPctAttr = rowEl.getAttribute('data-pct');
+        const curPct = rawPctAttr ? Number(rawPctAttr) : NaN;
         if (
           (align === 'left' || align === 'right') &&
-          (rowEl.getAttribute('data-size') === '100' || curPct > 85 || !Number.isFinite(curPct))
+          (rowEl.getAttribute('data-size') === '100' || !Number.isFinite(curPct) || curPct > 78)
         ) {
           rowEl.setAttribute('data-size', 'custom');
-          rowEl.setAttribute('data-pct', '62');
+          rowEl.setAttribute('data-pct', '55');
+        }
+        if ((align === 'left' || align === 'right') && !rowEl.nextElementSibling) {
+          const trailingP = document.createElement('p');
+          trailingP.appendChild(document.createElement('br'));
+          rowEl.after(trailingP);
         }
         return;
       }
       fig.setAttribute('data-align', align);
-      const curFigPct = Number(fig.getAttribute('data-pct'));
+      const rawFigPct = fig.getAttribute('data-pct');
+      const curFigPct = rawFigPct ? Number(rawFigPct) : NaN;
       if (
         (align === 'left' || align === 'right') &&
-        (fig.getAttribute('data-size') === '100' || curFigPct > 85)
+        (fig.getAttribute('data-size') === '100' || (Number.isFinite(curFigPct) && curFigPct > 85))
       ) {
         fig.setAttribute('data-size', 'medium');
         fig.removeAttribute('data-width');
         fig.removeAttribute('data-pct');
         fig.style.removeProperty('width');
         fig.style.removeProperty('max-width');
+      }
+      if ((align === 'left' || align === 'right') && !fig.nextElementSibling) {
+        const trailingP = document.createElement('p');
+        trailingP.appendChild(document.createElement('br'));
+        fig.after(trailingP);
       }
     });
   };
@@ -1791,7 +1855,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     if (figures.length === 0) return;
 
     const rowAlign = (row.getAttribute('data-align') || 'right') as ImageAlignMode;
-    const targetAlign: ImageAlignMode = rowAlign === 'left' ? 'left' : 'right';
+    const targetAlign: ImageAlignMode =
+      rowAlign === 'left' ? 'left' : rowAlign === 'right' ? 'right' : 'center';
     const frag = document.createDocumentFragment();
     figures.forEach((childFig) => {
       childFig.setAttribute('data-align', targetAlign);
@@ -1814,6 +1879,61 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     hydrateEditorImages();
     handleEditorInput();
     selectFigure(fig);
+  };
+
+  // Split a 2+ image row into left & right floated images so text flows directly between them
+  const handleSplitRowAroundText = () => {
+    const fig = activeFigureEl;
+    const row = fig?.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : null;
+    if (!fig || !row) return;
+    const figures = Array.from(row.children).filter(
+      (c): c is HTMLElement => c instanceof HTMLElement && c.classList.contains('ink-image-block')
+    );
+    if (figures.length < 2) return;
+
+    const perPct = figures.length === 2 ? '28' : '24';
+    const frag = document.createDocumentFragment();
+    figures.forEach((childFig, idx) => {
+      const isRightSide = idx === figures.length - 1;
+      childFig.setAttribute('data-align', isRightSide ? 'right' : 'left');
+      childFig.setAttribute('data-size', 'custom');
+      childFig.setAttribute('data-pct', perPct);
+      childFig.removeAttribute('data-width');
+      childFig.style.removeProperty('flex');
+      frag.appendChild(childFig);
+    });
+
+    const lastFig = figures[figures.length - 1];
+    row.replaceWith(frag);
+    const textBlock = ensureTextBlockAfterFigure(lastFig, true);
+    hydrateEditorImages();
+    handleEditorInput();
+    selectFigure(null);
+    placeCaretInBlock(textBlock, !(textBlock.textContent || '').trim());
+  };
+
+  // Move active image or side-by-side row up or down past adjacent paragraphs/blocks
+  const handleMoveBlockUpDown = (direction: -1 | 1) => {
+    const fig = activeFigureEl;
+    if (!fig) return;
+    const block = fig.parentElement?.classList.contains('ink-image-row')
+      ? fig.parentElement
+      : fig;
+    if (direction === -1) {
+      const prev = block.previousElementSibling;
+      if (!prev) return;
+      prev.before(block);
+    } else {
+      const next = block.nextElementSibling;
+      if (!next) return;
+      next.after(block);
+    }
+    hydrateEditorImages();
+    handleEditorInput();
+    selectFigure(fig);
+    block.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
 
   const handleSaveCaption = (value: string) => {
@@ -3171,53 +3291,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
                   {/* Flexible Size & Row Adjustment Strip (Smooth sliders + fine steppers when selected) */}
                   {isSelected && (
-                    <div className="pt-1 border-t border-[var(--border-hairline)] flex items-center gap-2.5 flex-wrap">
+                    <div className="pt-1 border-t border-[var(--border-hairline)] flex items-center gap-2 flex-wrap">
                       {activeMeta.inRow ? (
                         <>
-                          <div className="flex items-center gap-1">
-                            <span className="text-[10px] font-medium text-[var(--text-muted)]">
-                              Photo
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleSetPhotoPct(activeMeta.photoPct - 5)}
-                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
-                              title="Decrease this photo's share"
-                            >
-                              -
-                            </button>
-                            <input
-                              type="range"
-                              min={12}
-                              max={Math.max(20, 100 - 12 * (activeMeta.rowCount - 1))}
-                              value={activeMeta.photoPct}
-                              onChange={(e) => handleSetPhotoPct(Number(e.target.value))}
-                              className="w-20 sm:w-24 accent-[var(--accent)] cursor-pointer"
-                              aria-label="Adjust this photo share in row"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleSetPhotoPct(activeMeta.photoPct + 5)}
-                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
-                              title="Increase this photo's share"
-                            >
-                              +
-                            </button>
-                            <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
-                              {activeMeta.photoPct}%
-                            </span>
-                            <button
-                              type="button"
-                              onClick={handleEqualizeRow}
-                              title="Reset all photos in row to equal width"
-                              className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[10px] font-medium text-[var(--text-secondary)] cursor-pointer"
-                            >
-                              Equal
-                            </button>
-                          </div>
-
-                          <div className="w-px h-4 bg-[var(--border-strong)]" />
-
                           <div className="flex items-center gap-1">
                             <span className="text-[10px] font-medium text-[var(--text-muted)]">
                               Row
@@ -3226,7 +3302,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                               type="button"
                               onClick={() => handleSetRowPct(activeMeta.rowPct - 5)}
                               className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
-                              title="Decrease row width"
+                              title="Decrease entire row width"
                             >
                               -
                             </button>
@@ -3243,13 +3319,57 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                               type="button"
                               onClick={() => handleSetRowPct(activeMeta.rowPct + 5)}
                               className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
-                              title="Increase row width"
+                              title="Increase entire row width"
                             >
                               +
                             </button>
                             <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
                               {activeMeta.rowPct}%
                             </span>
+                          </div>
+
+                          <div className="w-px h-4 bg-[var(--border-strong)]" />
+
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                              Split
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct - 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Decrease this photo's share in row"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="range"
+                              min={12}
+                              max={Math.max(20, 100 - 12 * (activeMeta.rowCount - 1))}
+                              value={activeMeta.photoPct}
+                              onChange={(e) => handleSetPhotoPct(Number(e.target.value))}
+                              className="w-20 sm:w-24 accent-[var(--accent)] cursor-pointer"
+                              aria-label="Adjust this photo share in row"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetPhotoPct(activeMeta.photoPct + 5)}
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--text-primary)] font-bold cursor-pointer"
+                              title="Increase this photo's share in row"
+                            >
+                              +
+                            </button>
+                            <span className="w-8 text-right font-mono-tabular text-[10px] text-[var(--text-primary)]">
+                              {activeMeta.photoPct}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleEqualizeRow}
+                              title="Reset all photos in row to equal width"
+                              className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[10px] font-medium text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              Equal
+                            </button>
                           </div>
 
                           <button
@@ -3260,6 +3380,35 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                           >
                             Gap: {activeMeta.rowGap === 'compact' ? 'Tight' : activeMeta.rowGap === 'wide' ? 'Wide' : 'Normal'}
                           </button>
+
+                          <button
+                            type="button"
+                            onClick={handleSplitRowAroundText}
+                            title="Place left & right images with text flowing between them"
+                            className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Columns3 className="w-3 h-3" />
+                            <span>Between</span>
+                          </button>
+
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveBlockUpDown(-1)}
+                              title="Move row up above previous paragraph"
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveBlockUpDown(1)}
+                              title="Move row down below next paragraph"
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
                         </>
                       ) : (
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -3311,6 +3460,24 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                                 {sz}%
                               </button>
                             ))}
+                          </div>
+                          <div className="flex items-center gap-0.5 ml-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveBlockUpDown(-1)}
+                              title="Move image up above previous paragraph"
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveBlockUpDown(1)}
+                              title="Move image down below next paragraph"
+                              className="w-5 h-5 rounded bg-[var(--bg-elevated)] hover:text-[var(--accent-text)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
                           </div>
                         </div>
                       )}

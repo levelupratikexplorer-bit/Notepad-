@@ -105,12 +105,12 @@ export function exportDocumentAsHtml(
   .ink-editor-content::after { content: ''; display: table; clear: both; }
   .ink-editor-content p { margin: 0.55rem 0; }
   figure.ink-image-block { display: block; border-radius: 12px; border: 1px solid rgba(24,36,30,0.12); overflow: hidden; margin: 1.25rem auto; max-width: 100%; background: #ffffff; }
-  figure.ink-image-block[data-align='left'] { float: left; clear: left; margin: 0.3rem 20px 12px 0; max-width: 45%; }
-  figure.ink-image-block[data-align='right'] { float: right; clear: right; margin: 0.3rem 0 12px 20px; max-width: 45%; }
+  figure.ink-image-block[data-align='left'] { float: left; margin: 0.3rem 20px 12px 0; max-width: 85%; }
+  figure.ink-image-block[data-align='right'] { float: right; margin: 0.3rem 0 12px 20px; max-width: 85%; }
   figure.ink-image-block[data-align='center'] { float: none; clear: both; margin: 1.25rem auto; }
   figure.ink-image-block[data-size='25'], figure.ink-image-block[data-size='small'] { width: 25%; }
   figure.ink-image-block[data-size='33'] { width: 33.333%; }
-  figure.ink-image-block[data-size='medium'] { width: 45%; }
+  figure.ink-image-block[data-size='medium'] { width: 42%; }
   figure.ink-image-block[data-size='50'] { width: 50%; max-width: 50%; }
   figure.ink-image-block[data-size='66'] { width: 66.666%; max-width: 66.666%; }
   figure.ink-image-block[data-size='75'], figure.ink-image-block[data-size='large'] { width: 75%; max-width: 75%; }
@@ -119,8 +119,8 @@ export function exportDocumentAsHtml(
   div.ink-image-row { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-start; gap: 14px; margin: 1.25rem 0; clear: both; width: 100%; max-width: 100%; }
   div.ink-image-row[data-gap='compact'] { gap: 8px; }
   div.ink-image-row[data-gap='wide'] { gap: 22px; }
-  div.ink-image-row[data-align='left'] { float: left; clear: left; width: 62%; max-width: 85%; margin: 0.3rem 20px 12px 0; }
-  div.ink-image-row[data-align='right'] { float: right; clear: right; width: 62%; max-width: 85%; margin: 0.3rem 0 12px 20px; }
+  div.ink-image-row[data-align='left'] { float: left; clear: none; width: 55%; max-width: 85%; margin: 0.3rem 20px 12px 0; }
+  div.ink-image-row[data-align='right'] { float: right; clear: none; width: 55%; max-width: 85%; margin: 0.3rem 0 12px 20px; }
   div.ink-image-row[data-align='center'] { float: none; clear: both; margin: 1.25rem auto; }
   div.ink-image-row[data-size='25'] { width: 25%; max-width: 25%; }
   div.ink-image-row[data-size='33'] { width: 33.333%; max-width: 33.333%; }

@@ -210,16 +210,14 @@
 /* Alignment & Text Wrapping */
 .ink-editor-content figure.ink-image-block[data-align='left'] {
   float: left;
-  clear: left;
   margin: 0.3rem 20px 12px 0;
-  max-width: 45%;
+  max-width: 85%;
 }
 
 .ink-editor-content figure.ink-image-block[data-align='right'] {
   float: right;
-  clear: right;
   margin: 0.3rem 0 12px 20px;
-  max-width: 45%;
+  max-width: 85%;
 }
 
 .ink-editor-content figure.ink-image-block[data-align='center'] {
@@ -239,7 +237,7 @@
 }
 
 .ink-editor-content figure.ink-image-block[data-size='medium'] {
-  width: 45%;
+  width: 42%;
 }
 
 .ink-editor-content figure.ink-image-block[data-size='50'] {
@@ -306,16 +304,16 @@
 
 .ink-editor-content div.ink-image-row[data-align='left'] {
   float: left;
-  clear: left;
-  width: 62%;
+  clear: none;
+  width: 55%;
   max-width: 85%;
   margin: 0.3rem 20px 12px 0;
 }
 
 .ink-editor-content div.ink-image-row[data-align='right'] {
   float: right;
-  clear: right;
-  width: 62%;
+  clear: none;
+  width: 55%;
   max-width: 85%;
   margin: 0.3rem 0 12px 20px;
 }
