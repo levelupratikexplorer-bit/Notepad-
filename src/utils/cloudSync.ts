@@ -90,6 +90,33 @@ export function handleFirestoreError(
   throw new Error(serialized);
 }
 
+export function isPermissionError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'object' && 'code' in err) {
+    const code = String((err as { code?: string }).code || '').toLowerCase();
+    if (code.includes('permission')) return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.toLowerCase().includes('permission');
+}
+
+async function withFreshTokenRetry<T>(user: User, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isPermissionError(err)) {
+      try {
+        await user.getIdToken(true);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      } catch {
+        // Ignore token refresh errors; retry will surface the underlying error if any
+      }
+      return await fn();
+    }
+    throw err;
+  }
+}
+
 export function formatSyncErrorForUi(err: unknown): string {
   if (!(err instanceof Error)) {
     return 'Cloud sync failed. Your edits are saved locally and will retry.';
@@ -207,7 +234,10 @@ function toIso(val: unknown, fallback?: string): string {
 async function getDocPreferServer(ref: DocumentReference) {
   try {
     return await getDocFromServer(ref);
-  } catch {
+  } catch (err) {
+    if (isPermissionError(err)) {
+      throw err;
+    }
     return await getDoc(ref);
   }
 }
@@ -614,11 +644,13 @@ export async function fetchAccountProfile(user: User): Promise<{
   sessions: DeviceSession[];
 }> {
   const uid = sanitizeId(user.uid, 'user');
-  const [{ profile }, sessions] = await Promise.all([
-    ensureUserProfile(user),
-    listActiveSessions(uid),
-  ]);
-  return { profile, sessions };
+  return withFreshTokenRetry(user, async () => {
+    const [{ profile }, sessions] = await Promise.all([
+      ensureUserProfile(user),
+      listActiveSessions(uid),
+    ]);
+    return { profile, sessions };
+  });
 }
 
 export async function heartbeatSession(user: User): Promise<DeviceSession[]> {
@@ -630,54 +662,56 @@ export async function heartbeatSession(user: User): Promise<DeviceSession[]> {
   const userAgent =
     typeof navigator !== 'undefined' ? String(navigator.userAgent || 'Browser').slice(0, 500) : 'Browser';
 
-  try {
-    const snap = await getDocPreferServer(sessionRef);
-    const writeNewSession = async () => {
-      await setDoc(sessionRef, {
-        userUid: uid,
-        sessionId,
-        deviceLabel,
-        userAgent,
-        revoked: false,
-        createdAt: serverTimestamp(),
-        lastActiveAt: serverTimestamp(),
-      });
-    };
-
-    if (!snap.exists()) {
-      await writeNewSession();
-    } else {
-      const cur = snap.data() as Record<string, unknown>;
-      if (cur.revoked) {
-        throw new SessionRevokedError();
-      }
-      const hasValidShape =
-        cur.userUid === uid &&
-        cur.sessionId === sessionId &&
-        typeof cur.userAgent === 'string' &&
-        typeof cur.revoked === 'boolean' &&
-        (cur.createdAt instanceof Timestamp ||
-          (Boolean(cur.createdAt) &&
-            typeof (cur.createdAt as { toDate?: () => Date }).toDate === 'function'));
-
-      if (!hasValidShape) {
-        await deleteDoc(sessionRef);
-        await writeNewSession();
-      } else {
-        await updateDoc(sessionRef, {
+  return withFreshTokenRetry(user, async () => {
+    try {
+      const snap = await getDocPreferServer(sessionRef);
+      const writeNewSession = async () => {
+        await setDoc(sessionRef, {
+          userUid: uid,
+          sessionId,
           deviceLabel,
           userAgent,
           revoked: false,
+          createdAt: serverTimestamp(),
           lastActiveAt: serverTimestamp(),
         });
-      }
-    }
-  } catch (err) {
-    if (err instanceof SessionRevokedError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, sessionPath);
-  }
+      };
 
-  return listActiveSessions(uid);
+      if (!snap.exists()) {
+        await writeNewSession();
+      } else {
+        const cur = snap.data() as Record<string, unknown>;
+        if (cur.revoked) {
+          throw new SessionRevokedError();
+        }
+        const hasValidShape =
+          cur.userUid === uid &&
+          cur.sessionId === sessionId &&
+          typeof cur.userAgent === 'string' &&
+          typeof cur.revoked === 'boolean' &&
+          (cur.createdAt instanceof Timestamp ||
+            (Boolean(cur.createdAt) &&
+              typeof (cur.createdAt as { toDate?: () => Date }).toDate === 'function'));
+
+        if (!hasValidShape) {
+          await deleteDoc(sessionRef);
+          await writeNewSession();
+        } else {
+          await updateDoc(sessionRef, {
+            deviceLabel,
+            userAgent,
+            revoked: false,
+            lastActiveAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      if (err instanceof SessionRevokedError) throw err;
+      handleFirestoreError(err, OperationType.WRITE, sessionPath);
+    }
+
+    return listActiveSessions(uid);
+  });
 }
 
 export async function revokeSession(
@@ -714,6 +748,7 @@ export async function pullCloudVault(user: User): Promise<{
   const uid = sanitizeId(user.uid, 'user');
   const basePath = `users/${uid}`;
 
+  return withFreshTokenRetry(user, async () => {
   try {
     const [profileRes, foldersSnap, storiesSnap, docsSnap, attachmentsSnap] = await Promise.all([
       ensureUserProfile(user),
@@ -796,6 +831,7 @@ export async function pullCloudVault(user: User): Promise<{
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, basePath);
   }
+  });
 }
 
 async function upsertFolderDoc(uid: string, f: Folder) {
@@ -1061,6 +1097,7 @@ export async function pushCloudSync(
   conflicts: ConflictRecord[];
 }> {
   const uid = sanitizeId(user.uid, 'user');
+  return withFreshTokenRetry(user, async () => {
   const conflicts: ConflictRecord[] = [];
 
   if (payload.upsertFolders?.length) {
@@ -1198,6 +1235,7 @@ export async function pushCloudSync(
     ...latest,
     conflicts,
   };
+  });
 }
 
 export async function migrateLocalToCloud(

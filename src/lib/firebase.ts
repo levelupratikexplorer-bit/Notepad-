@@ -106,8 +106,33 @@ async function testConnection() {
 void testConnection();
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleAuthProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleAuthProvider);
+    await result.user.getIdToken(true);
+    return result.user;
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Google sign-in popup was blocked by your browser. Please allow popups for this site and try again.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google sign-in was cancelled before completing.');
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'This domain is not yet authorized in Firebase Authentication (Authorized domains).'
+      );
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Network error while connecting to Google. Please check your internet connection.');
+    }
+    throw err;
+  }
 }
 
 export async function signOutFromGoogle(): Promise<void> {

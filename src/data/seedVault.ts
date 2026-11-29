@@ -2,6 +2,13 @@ import type { VaultData } from '../types/vault';
 
 const nowIso = new Date().toISOString();
 
+export const DEFAULT_SEED_FOLDER_IDS = new Set([
+  'folder-amar-golpo',
+  'folder-uponnash-choloman',
+  'folder-prokash-ready',
+  'folder-osomapto',
+]);
+
 export const INITIAL_VAULT_DATA: VaultData = {
   version: 2,
   folders: [

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, CloudUpload, ShieldAlert, X } from 'lucide-react';
+import { DEFAULT_SEED_FOLDER_IDS } from '../data/seedVault';
 import type { VaultData } from '../types/vault';
 
 interface MigrationModalProps {
@@ -36,13 +37,7 @@ export const MigrationModal: React.FC<MigrationModalProps> = ({
   if (!isOpen) return null;
 
   const customFoldersCount = localVault.folders.filter(
-    (f) =>
-      ![
-        'folder-amar-golpo',
-        'folder-kobita',
-        'folder-ideas',
-        'folder-personal-diary',
-      ].includes(f.id)
+    (f) => !DEFAULT_SEED_FOLDER_IDS.has(f.id)
   ).length;
 
   const handleConfirm = async () => {

@@ -28,7 +28,7 @@ import { SecurityBackupView } from './components/SecurityBackupView';
 import { Sidebar } from './components/Sidebar';
 import { StoryStudioView } from './components/StoryStudioView';
 import { VaultLockScreen } from './components/VaultLockScreen';
-import { INITIAL_VAULT_DATA } from './data/seedVault';
+import { DEFAULT_SEED_FOLDER_IDS, INITIAL_VAULT_DATA } from './data/seedVault';
 import {
   auth,
   onAuthStateChanged,
@@ -96,17 +96,10 @@ import {
 } from './utils/storageManager';
 import { getTodayKey } from './utils/textMetrics';
 
-const DEFAULT_FOLDER_IDS = new Set([
-  'folder-amar-golpo',
-  'folder-kobita',
-  'folder-ideas',
-  'folder-personal-diary',
-]);
-
 function hasUserLocalContent(data: VaultData | null): boolean {
   if (!data) return false;
   if (data.documents.length > 0 || data.stories.length > 0) return true;
-  return data.folders.some((f) => !DEFAULT_FOLDER_IDS.has(f.id));
+  return data.folders.some((f) => !DEFAULT_SEED_FOLDER_IDS.has(f.id));
 }
 
 function mergeCloudWithLocalUnsynced(
@@ -156,7 +149,7 @@ function mergeCloudWithLocalUnsynced(
       !cloudFolderIds.has(f.id) &&
       !remoteDeletedFolders.has(f.id) &&
       !localDeletedFolders.has(f.id) &&
-      (!DEFAULT_FOLDER_IDS.has(f.id) || cloudVault.folders.length === 0)
+      (!DEFAULT_SEED_FOLDER_IDS.has(f.id) || cloudVault.folders.length === 0)
   );
   const extraAttachments = localAttachments.filter(
     (a) =>
@@ -303,6 +296,7 @@ export default function App() {
   const syncTimerRef = useRef<number | null>(null);
   const isSyncingRef = useRef(false);
   const hydratedUidRef = useRef<string | null>(null);
+  const [hydratedUid, setHydratedUid] = useState<string | null>(null);
 
   const commitVaultData = useCallback(
     (updater: VaultData | ((prev: VaultData) => VaultData)): VaultData => {
@@ -371,6 +365,7 @@ export default function App() {
       setFirebaseUser(user);
       if (!user) {
         hydratedUidRef.current = null;
+        setHydratedUid(null);
         setCloudProfile(null);
         setSessions([]);
         setSyncError(null);
@@ -422,7 +417,10 @@ export default function App() {
 
   // Flush offline queue to Cloud SQL
   const flushSyncQueue = useCallback(
-    async (userOverride?: User, options?: { keepalive?: boolean }) => {
+    async (
+      userOverride?: User,
+      options?: { keepalive?: boolean; throwOnError?: boolean }
+    ) => {
       const user = userOverride || firebaseUser;
       if (!user || isLocked) return;
       if (!navigator.onLine) {
@@ -501,6 +499,9 @@ export default function App() {
             setNoticeBanner(msg);
           }
           setSyncStatus(navigator.onLine ? 'error' : 'offline');
+          if (options?.throwOnError) {
+            throw new Error(msg);
+          }
         }
       } finally {
         isSyncingRef.current = false;
@@ -581,6 +582,7 @@ export default function App() {
       setSyncStatus('syncing');
       setSyncError(null);
       try {
+        await user.getIdToken();
         const accountRes = await fetchAccountProfile(user);
         setCloudProfile(accountRes.profile);
         setSessions(accountRes.sessions);
@@ -609,6 +611,7 @@ export default function App() {
 
           if (hasUserLocalContent(localCandidate)) {
             hydratedUidRef.current = user.uid;
+            setHydratedUid(user.uid);
             setMigrationVault(localCandidate);
             setIsMigrationOpen(true);
             setSyncStatus('saved');
@@ -683,9 +686,11 @@ export default function App() {
         }
 
         hydratedUidRef.current = user.uid;
+        setHydratedUid(user.uid);
         setSyncStatus('synced');
       } catch (err) {
         hydratedUidRef.current = null;
+        setHydratedUid(null);
         if (err instanceof SessionRevokedError) {
           await handleSessionRevoked();
         } else {
@@ -718,6 +723,7 @@ export default function App() {
   // Real-time Google Keep-style Firestore subscription across all devices
   useEffect(() => {
     if (!firebaseUser || isLocked || isMigrationOpen) return;
+    if (hydratedUid !== firebaseUser.uid) return;
 
     const unsubscribe = subscribeToCloudVault(firebaseUser, {
       onCloudUpdate: (cloud) => {
@@ -764,7 +770,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [firebaseUser, isLocked, isMigrationOpen, commitVaultData, commitAttachments, handleSessionRevoked]);
+  }, [firebaseUser, isLocked, isMigrationOpen, hydratedUid, commitVaultData, commitAttachments, handleSessionRevoked]);
 
   const lockVault = useCallback(() => {
     if (!securityMeta?.encryptionEnabled) {
@@ -1856,8 +1862,10 @@ export default function App() {
               onSyncNow={async () => {
                 if (!firebaseUser) return;
                 setSyncError(null);
+                setSyncStatus('syncing');
                 try {
-                  await flushSyncQueue(firebaseUser);
+                  await firebaseUser.getIdToken(true);
+                  await flushSyncQueue(firebaseUser, { throwOnError: true });
                   const latest = await pullCloudVault(firebaseUser);
                   const currentQueue = loadOfflineQueue(firebaseUser.uid);
                   const {
@@ -1921,6 +1929,7 @@ export default function App() {
                   const updatedSessions = await heartbeatSession(firebaseUser);
                   setSessions(updatedSessions);
                   hydratedUidRef.current = firebaseUser.uid;
+                  setHydratedUid(firebaseUser.uid);
                   setSyncStatus('synced');
                 } catch (err) {
                   const msg = formatSyncErrorForUi(err);
