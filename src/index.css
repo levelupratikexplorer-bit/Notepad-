@@ -184,6 +184,38 @@
   cursor: pointer;
 }
 
+/* Inline Smart Text Highlighter — Always sits cleanly BEHIND crisp text */
+.ink-editor-content mark.ink-highlight {
+  color: inherit;
+  opacity: 1;
+  text-shadow: none;
+  -webkit-font-smoothing: antialiased;
+  background-color: transparent;
+  background-image: linear-gradient(
+    180deg,
+    var(--hl-l-top, #fff15c) 0%,
+    var(--hl-l-bot, #ffe629) 100%
+  );
+  box-shadow: inset 0 -1px 0 var(--hl-l-edge, rgba(217, 178, 0, 0.42));
+  border-radius: 0.3em;
+  padding: 0.04em 0.2em;
+  margin: 0 0.02em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-image 140ms ease, box-shadow 140ms ease;
+}
+
+.dark .ink-editor-content mark.ink-highlight {
+  color: inherit;
+  opacity: 1;
+  background-image: linear-gradient(
+    180deg,
+    var(--hl-d-top, rgba(255, 234, 56, 0.34)) 0%,
+    var(--hl-d-bot, rgba(255, 220, 20, 0.26)) 100%
+  );
+  box-shadow: inset 0 -1.5px 0 var(--hl-d-edge, rgba(255, 234, 56, 0.72));
+}
+
 /* Inline Image Attachment Blocks */
 .ink-editor-content figure.ink-image-block {
   position: relative;
@@ -495,5 +527,16 @@
     color: #4b5563 !important;
     background: #ffffff !important;
     border-top-color: #e5e7eb !important;
+  }
+  .ink-editor-content mark.ink-highlight {
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    background-image: linear-gradient(
+      180deg,
+      var(--hl-l-top, #fff15c) 0%,
+      var(--hl-l-bot, #ffe629) 100%
+    ) !important;
+    box-shadow: inset 0 -1px 0 var(--hl-l-edge, rgba(217, 178, 0, 0.42)) !important;
   }
 }

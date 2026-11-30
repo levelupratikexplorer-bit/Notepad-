@@ -104,6 +104,7 @@ export function exportDocumentAsHtml(
   .ink-editor-content { display: flow-root; }
   .ink-editor-content::after { content: ''; display: table; clear: both; }
   .ink-editor-content p { margin: 0.55rem 0; }
+  .ink-editor-content mark.ink-highlight { color: inherit; background-color: transparent; background-image: linear-gradient(180deg, var(--hl-l-top, #fff15c) 0%, var(--hl-l-bot, #ffe629) 100%); box-shadow: inset 0 -1px 0 var(--hl-l-edge, rgba(217, 178, 0, 0.42)); border-radius: 0.3em; padding: 0.04em 0.2em; margin: 0 0.02em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
   figure.ink-image-block { display: block; border-radius: 12px; border: 1px solid rgba(24,36,30,0.12); overflow: hidden; margin: 1.25rem auto; max-width: 100%; background: #ffffff; }
   figure.ink-image-block[data-align='left'] { float: left; margin: 0.3rem 20px 12px 0; max-width: 85%; }
   figure.ink-image-block[data-align='right'] { float: right; margin: 0.3rem 0 12px 20px; max-width: 85%; }

@@ -16,11 +16,13 @@ import {
   Copy,
   Crop,
   Download,
+  Eraser,
   Expand,
   FileText,
   Heading1,
   Heading2,
   Heading3,
+  Highlighter,
   Image as ImageIcon,
   ImagePlus,
   Italic,
@@ -76,6 +78,18 @@ import {
   formatRelativeDate,
   sanitizeEditorHtml,
 } from '../utils/textMetrics';
+import {
+  HIGHLIGHT_PRESETS,
+  type HighlightChoice,
+  applyHighlightToSelection,
+  getSelectionHighlightContext,
+  loadLastHighlightChoice,
+  loadRecentHighlightChoices,
+  normalizeHexColor,
+  recordRecentHighlightChoice,
+  removeHighlightFromSelection,
+} from '../utils/textHighlight';
+import { HighlightPalettePopover } from './HighlightPalettePopover';
 import { ImageViewerModal, type ViewerImageItem } from './ImageViewerModal';
 
 interface RichTextEditorPaneProps {
@@ -207,6 +221,39 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [viewerImages, setViewerImages] = useState<ViewerImageItem[]>([]);
   const [viewerInitialIndex, setViewerInitialIndex] = useState(0);
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+
+  // Smart Text Highlighter state & unified Undo/Redo history
+  const [lastHighlightChoice, setLastHighlightChoice] = useState<HighlightChoice>(() =>
+    loadLastHighlightChoice()
+  );
+  const [recentHighlightChoices, setRecentHighlightChoices] = useState<HighlightChoice[]>(() =>
+    loadRecentHighlightChoices()
+  );
+  const [showToolbarHighlightPicker, setShowToolbarHighlightPicker] = useState(false);
+  const [showFloatingPalette, setShowFloatingPalette] = useState(false);
+  const [floatingHighlightPos, setFloatingHighlightPos] = useState<{
+    top: number;
+    left: number;
+    bottom: number;
+    placeBelow: boolean;
+  } | null>(null);
+  const [floatingHighlightCtx, setFloatingHighlightCtx] = useState<{
+    hasSelection: boolean;
+    insideHighlight: boolean;
+    activeColor: string | null;
+    fullyHighlightedWithActive: boolean;
+  } | null>(null);
+  const isPointerSelectingRef = useRef(false);
+  const typingCheckpointTimerRef = useRef<number | null>(null);
+  const historyRef = useRef<{
+    docId: string;
+    stack: { html: string; caretOffset: number | null }[];
+    index: number;
+  }>({
+    docId: doc.id,
+    stack: [],
+    index: -1,
+  });
 
   const attachmentMap = useMemo(
     () => new Map(attachments.map((a) => [a.id, a])),
@@ -426,6 +473,86 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     window.requestAnimationFrame(() => refreshOverlayMetrics());
   }, [attachmentMap, refreshOverlayMetrics]);
 
+  const getEditorCaretOffset = useCallback((root: HTMLElement): number | null => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.startContainer)) return null;
+    try {
+      const pre = document.createRange();
+      pre.selectNodeContents(root);
+      pre.setEnd(range.startContainer, range.startOffset);
+      return pre.toString().length;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const restoreEditorCaretOffset = useCallback((root: HTMLElement, offset: number | null) => {
+    if (offset === null || offset < 0) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let acc = 0;
+    let cur = walker.nextNode() as Text | null;
+    while (cur) {
+      const next = acc + cur.length;
+      if (offset <= next) {
+        const sel = window.getSelection();
+        if (sel) {
+          const r = document.createRange();
+          r.setStart(cur, Math.max(0, Math.min(cur.length, offset - acc)));
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+          savedRangeRef.current = r.cloneRange();
+        }
+        return;
+      }
+      acc = next;
+      cur = walker.nextNode() as Text | null;
+    }
+  }, []);
+
+  const resetEditorHistory = useCallback((docId: string, initialHtml: string) => {
+    if (typingCheckpointTimerRef.current) {
+      window.clearTimeout(typingCheckpointTimerRef.current);
+      typingCheckpointTimerRef.current = null;
+    }
+    historyRef.current = {
+      docId,
+      stack: [{ html: initialHtml, caretOffset: null }],
+      index: 0,
+    };
+  }, []);
+
+  const pushHistoryCheckpoint = useCallback(
+    (explicitHtml?: string) => {
+      const root = editorRef.current;
+      if (!root) return;
+      if (historyRef.current.docId !== doc.id) {
+        resetEditorHistory(doc.id, sanitizeEditorHtml(doc.content));
+      }
+      const html = explicitHtml ?? sanitizeEditorHtml(root.innerHTML);
+      const { stack, index } = historyRef.current;
+      const current = index >= 0 ? stack[index] : null;
+      if (current && current.html === html) return;
+
+      const truncated = stack.slice(0, index + 1);
+      truncated.push({
+        html,
+        caretOffset: getEditorCaretOffset(root),
+      });
+      if (truncated.length > 60) {
+        truncated.shift();
+      }
+      historyRef.current = {
+        docId: doc.id,
+        stack: truncated,
+        index: truncated.length - 1,
+      };
+    },
+    [doc.id, doc.content, getEditorCaretOffset, resetEditorHistory]
+  );
+
   // Sync doc.content into DOM only when switching docs or receiving external updates
   useEffect(() => {
     if (lastDocIdRef.current !== doc.id) {
@@ -436,10 +563,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       setHoveredMeta(null);
       setIsEditingCaption(false);
       setImageError(null);
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      setShowFloatingPalette(false);
+      setShowToolbarHighlightPicker(false);
+      const cleanInitial = sanitizeEditorHtml(doc.content);
       if (editorRef.current) {
-        editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+        editorRef.current.innerHTML = cleanInitial;
         hydrateEditorImages();
       }
+      resetEditorHistory(doc.id, cleanInitial);
       lastDocIdRef.current = doc.id;
       setSaveState('saved');
     } else if (
@@ -458,16 +591,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         setIsEditingCaption(false);
         editorRef.current.innerHTML = cleanIncoming;
         hydrateEditorImages();
+        resetEditorHistory(doc.id, cleanIncoming);
       }
     }
     setTitle(doc.title);
     setSubtitle(doc.subtitle);
-  }, [doc.id, doc.title, doc.subtitle, doc.content, hydrateEditorImages]);
+  }, [doc.id, doc.title, doc.subtitle, doc.content, hydrateEditorImages, resetEditorHistory]);
 
   useEffect(() => {
     if (editorRef.current) {
-      editorRef.current.innerHTML = sanitizeEditorHtml(doc.content);
+      const cleanInitial = sanitizeEditorHtml(doc.content);
+      editorRef.current.innerHTML = cleanInitial;
       hydrateEditorImages();
+      resetEditorHistory(doc.id, cleanInitial);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -538,18 +674,29 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     scheduleSave({ subtitle: val });
   };
 
-  const handleEditorInput = useCallback(() => {
-    if (!editorRef.current) return;
-    const rawHtml = editorRef.current.innerHTML;
-    const clean = sanitizeEditorHtml(rawHtml);
-    const metrics = computeTextMetrics(clean);
-    scheduleSave({
-      content: clean,
-      wordCount: metrics.words,
-      charCount: metrics.characters,
-    });
-    window.requestAnimationFrame(() => refreshOverlayMetrics());
-  }, [doc.id, refreshOverlayMetrics]);
+  const handleEditorInput = useCallback(
+    (skipHistorySchedule = false) => {
+      if (!editorRef.current) return;
+      const rawHtml = editorRef.current.innerHTML;
+      const clean = sanitizeEditorHtml(rawHtml);
+      const metrics = computeTextMetrics(clean);
+      scheduleSave({
+        content: clean,
+        wordCount: metrics.words,
+        charCount: metrics.characters,
+      });
+      if (!skipHistorySchedule) {
+        if (typingCheckpointTimerRef.current) {
+          window.clearTimeout(typingCheckpointTimerRef.current);
+        }
+        typingCheckpointTimerRef.current = window.setTimeout(() => {
+          pushHistoryCheckpoint();
+        }, 450);
+      }
+      window.requestAnimationFrame(() => refreshOverlayMetrics());
+    },
+    [doc.id, pushHistoryCheckpoint, refreshOverlayMetrics]
+  );
 
   const selectFigure = useCallback(
     (figureEl: HTMLElement | null) => {
@@ -1066,8 +1213,258 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     void processAndInsertFiles(files, { dropRange });
   };
 
+  const refreshHighlightContext = useCallback(() => {
+    const root = editorRef.current;
+    const container = canvasContainerRef.current;
+    if (!root || !container || isPointerSelectingRef.current) {
+      return;
+    }
+    if (selectedFigureRef.current && selectedFigureRef.current.isConnected) {
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      setShowFloatingPalette(false);
+      return;
+    }
+
+    const sel = window.getSelection();
+    let range: Range | null = null;
+    if (sel && sel.rangeCount > 0) {
+      const live = sel.getRangeAt(0);
+      if (root.contains(live.commonAncestorContainer)) {
+        range = live;
+        savedRangeRef.current = live.cloneRange();
+      }
+    }
+    if (!range) {
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      return;
+    }
+
+    const ctx = getSelectionHighlightContext(root, range);
+    if (!ctx.hasSelection && !(range.collapsed && ctx.insideHighlight)) {
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      setShowFloatingPalette(false);
+      return;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    let targetRect = range.getBoundingClientRect();
+    if ((targetRect.width === 0 && targetRect.height === 0) || range.collapsed) {
+      if (ctx.activeMark && ctx.activeMark.isConnected) {
+        targetRect = ctx.activeMark.getBoundingClientRect();
+      } else {
+        const clientRects = range.getClientRects();
+        if (clientRects.length > 0) {
+          targetRect = clientRects[0];
+        }
+      }
+    }
+
+    if (targetRect.width === 0 && targetRect.height === 0) {
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      return;
+    }
+
+    const relTop = targetRect.top - containerRect.top;
+    const relBottom = targetRect.bottom - containerRect.top;
+    const relCenterX = targetRect.left - containerRect.left + targetRect.width / 2;
+    const containerWidth = container.clientWidth || 720;
+    const approxBarWidth = 285;
+    const clampedLeft = Math.max(
+      0,
+      Math.min(containerWidth - Math.min(containerWidth, approxBarWidth), relCenterX - approxBarWidth / 2)
+    );
+
+    setFloatingHighlightCtx({
+      hasSelection: ctx.hasSelection,
+      insideHighlight: ctx.insideHighlight,
+      activeColor: ctx.activeColor,
+      fullyHighlightedWithActive: ctx.fullyHighlightedWithActive,
+    });
+    setFloatingHighlightPos({
+      top: relTop,
+      bottom: relBottom,
+      left: clampedLeft,
+      placeBelow: relTop < 68,
+    });
+  }, []);
+
+  useEffect(() => {
+    const onGlobalPointerUp = () => {
+      if (isPointerSelectingRef.current) {
+        isPointerSelectingRef.current = false;
+        window.requestAnimationFrame(() => refreshHighlightContext());
+      }
+    };
+    const onGlobalPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        !target?.closest('[data-highlight-popover="true"]') &&
+        !target?.closest('[data-highlight-toolbar="true"]')
+      ) {
+        setShowToolbarHighlightPicker(false);
+        setShowFloatingPalette(false);
+      }
+    };
+    window.addEventListener('pointerup', onGlobalPointerUp);
+    window.addEventListener('pointerdown', onGlobalPointerDown);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalPointerUp);
+      window.removeEventListener('pointerdown', onGlobalPointerDown);
+    };
+  }, [refreshHighlightContext]);
+
+  const getLiveOrSavedEditorRange = useCallback((): Range | null => {
+    const root = editorRef.current;
+    if (!root) return null;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const live = sel.getRangeAt(0);
+      if (root.contains(live.commonAncestorContainer)) {
+        savedRangeRef.current = live.cloneRange();
+        return live;
+      }
+    }
+    if (savedRangeRef.current && root.contains(savedRangeRef.current.commonAncestorContainer)) {
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(savedRangeRef.current);
+      }
+      return savedRangeRef.current;
+    }
+    return null;
+  }, []);
+
+  const handleApplyHighlight = useCallback(
+    (choice: HighlightChoice, options?: { keepPopoverOpen?: boolean }) => {
+      const root = editorRef.current;
+      if (!root) return;
+      const range = getLiveOrSavedEditorRange();
+      if (!range) return;
+
+      pushHistoryCheckpoint();
+      const { changed, restoredRange } = applyHighlightToSelection(root, range, choice);
+      if (restoredRange) {
+        savedRangeRef.current = restoredRange.cloneRange();
+      }
+
+      const updatedRecent = recordRecentHighlightChoice(choice);
+      setLastHighlightChoice(choice);
+      setRecentHighlightChoices(updatedRecent);
+
+      if (changed) {
+        handleEditorInput(true);
+        pushHistoryCheckpoint();
+      }
+      if (!options?.keepPopoverOpen) {
+        setShowToolbarHighlightPicker(false);
+        setShowFloatingPalette(false);
+      }
+      window.requestAnimationFrame(() => refreshHighlightContext());
+    },
+    [getLiveOrSavedEditorRange, handleEditorInput, pushHistoryCheckpoint, refreshHighlightContext]
+  );
+
+  const handleRemoveHighlight = useCallback(() => {
+    const root = editorRef.current;
+    if (!root) return;
+    const range = getLiveOrSavedEditorRange();
+    if (!range) return;
+
+    pushHistoryCheckpoint();
+    const { changed, restoredRange } = removeHighlightFromSelection(root, range);
+    if (restoredRange) {
+      savedRangeRef.current = restoredRange.cloneRange();
+    }
+    if (changed) {
+      handleEditorInput(true);
+      pushHistoryCheckpoint();
+    }
+    setShowToolbarHighlightPicker(false);
+    setShowFloatingPalette(false);
+    window.requestAnimationFrame(() => refreshHighlightContext());
+  }, [getLiveOrSavedEditorRange, handleEditorInput, pushHistoryCheckpoint, refreshHighlightContext]);
+
+  const handleQuickToggleHighlight = useCallback(() => {
+    const root = editorRef.current;
+    if (!root) return;
+    const range = getLiveOrSavedEditorRange();
+    if (!range) return;
+
+    const ctx = getSelectionHighlightContext(root, range);
+    const targetHex = normalizeHexColor(lastHighlightChoice.hex);
+    if (
+      ctx.insideHighlight &&
+      ctx.fullyHighlightedWithActive &&
+      normalizeHexColor(ctx.activeColor) === targetHex
+    ) {
+      handleRemoveHighlight();
+    } else {
+      handleApplyHighlight(lastHighlightChoice);
+    }
+  }, [getLiveOrSavedEditorRange, handleApplyHighlight, handleRemoveHighlight, lastHighlightChoice]);
+
+  const performUndo = useCallback(() => {
+    const root = editorRef.current;
+    if (!root) return;
+    if (typingCheckpointTimerRef.current) {
+      window.clearTimeout(typingCheckpointTimerRef.current);
+      typingCheckpointTimerRef.current = null;
+    }
+
+    const currentHtml = sanitizeEditorHtml(root.innerHTML);
+    const hist = historyRef.current;
+    const activeEntry = hist.index >= 0 ? hist.stack[hist.index] : null;
+    if (!activeEntry || activeEntry.html !== currentHtml) {
+      pushHistoryCheckpoint(currentHtml);
+    }
+
+    if (historyRef.current.index > 0) {
+      historyRef.current.index -= 1;
+      const target = historyRef.current.stack[historyRef.current.index];
+      root.innerHTML = target.html;
+      hydrateEditorImages();
+      root.focus();
+      restoreEditorCaretOffset(root, target.caretOffset);
+      handleEditorInput(true);
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      setShowFloatingPalette(false);
+    }
+  }, [handleEditorInput, hydrateEditorImages, pushHistoryCheckpoint, restoreEditorCaretOffset]);
+
+  const performRedo = useCallback(() => {
+    const root = editorRef.current;
+    if (!root) return;
+    if (historyRef.current.index < historyRef.current.stack.length - 1) {
+      historyRef.current.index += 1;
+      const target = historyRef.current.stack[historyRef.current.index];
+      root.innerHTML = target.html;
+      hydrateEditorImages();
+      root.focus();
+      restoreEditorCaretOffset(root, target.caretOffset);
+      handleEditorInput(true);
+      setFloatingHighlightPos(null);
+      setFloatingHighlightCtx(null);
+      setShowFloatingPalette(false);
+    }
+  }, [handleEditorInput, hydrateEditorImages, restoreEditorCaretOffset]);
+
   const handleEditorKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
     saveSelectionRange();
+    if (
+      e.shiftKey ||
+      e.key.startsWith('Arrow') ||
+      e.key === 'Home' ||
+      e.key === 'End' ||
+      e.key === 'a' ||
+      e.key === 'A'
+    ) {
+      refreshHighlightContext();
+    }
     if (e.key !== ' ') return;
     const sel = window.getSelection();
     if (!sel || !sel.anchorNode) return;
@@ -1075,11 +1472,13 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const trimmed = text.trim();
 
     const replaceBlockWith = (command: string, value?: string) => {
+      pushHistoryCheckpoint();
       if (sel.anchorNode) {
         sel.anchorNode.textContent = '';
       }
       document.execCommand(command, false, value);
-      handleEditorInput();
+      handleEditorInput(true);
+      pushHistoryCheckpoint();
     };
 
     if (trimmed === '#') replaceBlockWith('formatBlock', 'H1');
@@ -1091,16 +1490,28 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   };
 
   const execFormat = (command: string, value?: string) => {
+    if (command === 'undo') {
+      performUndo();
+      return;
+    }
+    if (command === 'redo') {
+      performRedo();
+      return;
+    }
+    pushHistoryCheckpoint();
     editorRef.current?.focus();
     document.execCommand(command, false, value);
-    handleEditorInput();
+    handleEditorInput(true);
+    pushHistoryCheckpoint();
   };
 
   const insertWikiLink = (targetTitle: string) => {
+    pushHistoryCheckpoint();
     editorRef.current?.focus();
     const token = `<span class="wiki-link-token">[[${targetTitle}]]</span>&nbsp;`;
     document.execCommand('insertHTML', false, token);
-    handleEditorInput();
+    handleEditorInput(true);
+    pushHistoryCheckpoint();
     setShowWikiPicker(false);
   };
 
@@ -1359,6 +1770,32 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const root = editorRef.current;
     if (!root) return;
+
+    const isMod = e.metaKey || e.ctrlKey;
+    if (isMod && !e.altKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        performRedo();
+      } else {
+        performUndo();
+      }
+      return;
+    }
+    if (isMod && !e.altKey && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      performRedo();
+      return;
+    }
+    if (isMod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      handleQuickToggleHighlight();
+      return;
+    }
+
+    if (!isMod && !e.altKey && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) {
+      setFloatingHighlightPos(null);
+      setShowFloatingPalette(false);
+    }
 
     const selectedFig =
       selectedFigureRef.current && selectedFigureRef.current.isConnected
@@ -2441,16 +2878,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       <div className="no-print px-4 py-1.5 bg-[var(--bg-toolbar)] border-b border-[var(--border-hairline)] flex items-center gap-1 flex-wrap">
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => execFormat('undo')}
-          title="Undo"
+          title="Undo (Ctrl+Z)"
           className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => execFormat('redo')}
-          title="Redo"
+          title="Redo (Ctrl+Shift+Z)"
           className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
@@ -2476,12 +2915,73 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => execFormat('underline')}
           title="Underline"
           className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
         >
           <Underline className="w-3.5 h-3.5" />
         </button>
+
+        {/* Smart Text Highlighter Split Button + Palette Popover */}
+        <div className="relative inline-flex items-center" data-highlight-toolbar="true">
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              saveSelectionRange();
+            }}
+            onClick={handleQuickToggleHighlight}
+            title={`Highlight with ${lastHighlightChoice.name || lastHighlightChoice.hex} (Ctrl+Shift+H)`}
+            className="p-1.5 rounded-l text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer flex flex-col items-center justify-center"
+          >
+            <Highlighter className="w-3.5 h-3.5" />
+            <span
+              className="w-3.5 h-[2.5px] rounded-full mt-[1px]"
+              style={{ backgroundColor: lastHighlightChoice.hex }}
+            />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              saveSelectionRange();
+            }}
+            onClick={() => {
+              setShowImagePicker(false);
+              setShowWikiPicker(false);
+              setShowFloatingPalette(false);
+              setShowToolbarHighlightPicker((prev) => !prev);
+            }}
+            title="Highlight Color Palette"
+            aria-label="Open highlight color palette"
+            className={`px-0.5 py-2 rounded-r transition-colors cursor-pointer ${
+              showToolbarHighlightPicker
+                ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)]'
+            }`}
+          >
+            <ChevronDown className="w-2.5 h-2.5" />
+          </button>
+
+          {showToolbarHighlightPicker && (() => {
+            const liveRange = getLiveOrSavedEditorRange();
+            const ctx = getSelectionHighlightContext(editorRef.current, liveRange);
+            return (
+              <div className="absolute left-0 top-full mt-1.5 z-50">
+                <HighlightPalettePopover
+                  activeColor={ctx.activeColor}
+                  lastUsedChoice={lastHighlightChoice}
+                  recentChoices={recentHighlightChoices}
+                  canRemove={ctx.insideHighlight}
+                  onSelectColor={(choice) => handleApplyHighlight(choice)}
+                  onRemoveHighlight={handleRemoveHighlight}
+                  onClose={() => setShowToolbarHighlightPicker(false)}
+                />
+              </div>
+            );
+          })()}
+        </div>
 
         <div className="w-px h-4 bg-[var(--border-strong)] mx-1" />
 
@@ -3013,13 +3513,25 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             ref={editorRef}
             contentEditable
             suppressContentEditableWarning
-            onInput={handleEditorInput}
+            onInput={() => handleEditorInput()}
             onKeyDown={handleEditorKeyDown}
             onKeyUp={handleEditorKeyUp}
-            onMouseUp={saveSelectionRange}
+            onPointerDown={() => {
+              isPointerSelectingRef.current = true;
+              setFloatingHighlightPos(null);
+              setShowFloatingPalette(false);
+            }}
+            onMouseUp={() => {
+              isPointerSelectingRef.current = false;
+              saveSelectionRange();
+              window.requestAnimationFrame(() => refreshHighlightContext());
+            }}
             onFocus={saveSelectionRange}
             onPaste={handleEditorPaste}
-            onClick={handleEditorClick}
+            onClick={(e) => {
+              handleEditorClick(e);
+              window.requestAnimationFrame(() => refreshHighlightContext());
+            }}
             onDoubleClick={handleEditorDoubleClick}
             data-placeholder="Type # for heading, > for quote, drop/paste images, or begin writing in English or বাংলা..."
             style={{
@@ -3032,6 +3544,129 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             }}
             className="ink-editor-content min-h-[420px] text-[var(--text-primary)] pb-12 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--text-placeholder)]"
           />
+
+          {/* Compact Contextual Selection Highlighter Bar */}
+          {!activeMeta && floatingHighlightPos && floatingHighlightCtx && (() => {
+            const quickChoices: HighlightChoice[] = [];
+            const seenHex = new Set<string>();
+            for (const c of [lastHighlightChoice, ...recentHighlightChoices]) {
+              const h = normalizeHexColor(c.hex);
+              if (h && !seenHex.has(h)) {
+                seenHex.add(h);
+                quickChoices.push(c);
+              }
+              if (quickChoices.length >= 5) break;
+            }
+            for (const p of HIGHLIGHT_PRESETS) {
+              if (quickChoices.length >= 5) break;
+              if (!seenHex.has(p.hex.toUpperCase())) {
+                seenHex.add(p.hex.toUpperCase());
+                quickChoices.push({ hex: p.hex, presetId: p.id, name: p.name });
+              }
+            }
+
+            return (
+              <div
+                data-highlight-toolbar="true"
+                style={{
+                  top: floatingHighlightPos.placeBelow
+                    ? `${floatingHighlightPos.bottom + 8}px`
+                    : `${floatingHighlightPos.top - 8}px`,
+                  left: `${floatingHighlightPos.left}px`,
+                  transform: floatingHighlightPos.placeBelow ? 'none' : 'translateY(-100%)',
+                }}
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') {
+                    e.preventDefault();
+                  }
+                }}
+                className="no-print absolute z-40 flex flex-col gap-1.5"
+              >
+                <div className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl">
+                  <button
+                    type="button"
+                    onClick={handleQuickToggleHighlight}
+                    title={`Highlight (${lastHighlightChoice.name || lastHighlightChoice.hex})`}
+                    className="p-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer flex flex-col items-center justify-center"
+                  >
+                    <Highlighter className="w-3.5 h-3.5" />
+                    <span
+                      className="w-3.5 h-[2.5px] rounded-full mt-[1px]"
+                      style={{ backgroundColor: lastHighlightChoice.hex }}
+                    />
+                  </button>
+
+                  <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                  <div className="flex items-center gap-1 px-0.5">
+                    {quickChoices.map((choice) => {
+                      const isCurrent =
+                        normalizeHexColor(floatingHighlightCtx.activeColor) ===
+                        normalizeHexColor(choice.hex);
+                      return (
+                        <button
+                          key={`quick-${choice.hex}`}
+                          type="button"
+                          onClick={() => handleApplyHighlight(choice)}
+                          title={choice.name || choice.hex}
+                          aria-label={`Highlight ${choice.name || choice.hex}`}
+                          style={{ backgroundColor: choice.hex }}
+                          className={`w-5 h-5 rounded-md border transition-transform hover:scale-110 cursor-pointer ${
+                            isCurrent
+                              ? 'border-[var(--text-heading)] ring-2 ring-[var(--accent)]'
+                              : 'border-black/15 dark:border-white/20'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolbarHighlightPicker(false);
+                      setShowFloatingPalette((prev) => !prev);
+                    }}
+                    title="All highlight colors & custom picker"
+                    aria-label="More highlight colors"
+                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                      showFloatingPalette
+                        ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+
+                  {floatingHighlightCtx.insideHighlight && (
+                    <>
+                      <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+                      <button
+                        type="button"
+                        onClick={handleRemoveHighlight}
+                        title="Remove highlight (keeps text)"
+                        aria-label="Remove highlight"
+                        className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                      >
+                        <Eraser className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {showFloatingPalette && (
+                  <HighlightPalettePopover
+                    activeColor={floatingHighlightCtx.activeColor}
+                    lastUsedChoice={lastHighlightChoice}
+                    recentChoices={recentHighlightChoices}
+                    canRemove={floatingHighlightCtx.insideHighlight}
+                    onSelectColor={(choice) => handleApplyHighlight(choice)}
+                    onRemoveHighlight={handleRemoveHighlight}
+                  />
+                )}
+              </div>
+            );
+          })()}
 
           {/* Contextual Image Toolbar & Interactive Resize Handles (Rendered ONLY on Hover/Select) */}
           {activeMeta && activeFigureEl && (() => {

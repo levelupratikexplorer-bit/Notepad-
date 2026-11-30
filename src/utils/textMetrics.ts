@@ -1,3 +1,11 @@
+import {
+  HIGHLIGHT_PRESETS,
+  PRESET_MAP,
+  buildHighlightInlineStyle,
+  findPresetByHex,
+  normalizeHexColor,
+} from './textHighlight';
+
 export interface TextMetrics {
   words: number;
   characters: number;
@@ -34,6 +42,7 @@ export function htmlToPlainText(
   const withBreaks = normalized
     .replace(/<\/(p|div|h1|h2|h3|li|blockquote|figure|figcaption)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(mark|b|strong|i|em|u|s|span)\b[^>]*>/gi, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
@@ -138,6 +147,7 @@ export function sanitizeEditorHtml(html: string): string {
     'EM',
     'U',
     'S',
+    'MARK',
     'H1',
     'H2',
     'H3',
@@ -309,6 +319,37 @@ export function sanitizeEditorHtml(html: string): string {
             el.setAttribute('data-pct', rowPctVal);
           }
           el.setAttribute('contenteditable', 'false');
+          continue;
+        }
+
+        if (el.tagName === 'MARK') {
+          const rawPreset = el.getAttribute('data-hl-preset') || '';
+          const presetFromId = rawPreset ? PRESET_MAP.get(rawPreset) : undefined;
+          const styleStr = el.getAttribute('style') || '';
+          const bgMatch = styleStr.match(/background(?:-color)?:\s*([^;]+)/i);
+          const resolvedHex =
+            normalizeHexColor(el.getAttribute('data-hl-color')) ||
+            (presetFromId ? presetFromId.hex : null) ||
+            (bgMatch ? normalizeHexColor(bgMatch[1]) : null) ||
+            HIGHLIGHT_PRESETS[0].hex;
+          const matchedPreset = presetFromId || findPresetByHex(resolvedHex);
+
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('class', 'ink-highlight');
+          el.setAttribute('data-hl-color', matchedPreset ? matchedPreset.hex : resolvedHex);
+          if (matchedPreset) {
+            el.setAttribute('data-hl-preset', matchedPreset.id);
+          }
+          el.setAttribute(
+            'style',
+            buildHighlightInlineStyle(
+              matchedPreset ? matchedPreset.hex : resolvedHex,
+              matchedPreset?.id
+            )
+          );
+          walk(el);
           continue;
         }
 
