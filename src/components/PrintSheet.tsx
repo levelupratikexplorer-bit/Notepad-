@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type { VaultAttachment, VaultDocument } from '../types/vault';
+import { getCachedAttachmentUrls } from '../utils/attachmentStore';
 import { sanitizeEditorHtml } from '../utils/textMetrics';
 
 interface PrintSheetProps {
@@ -11,7 +12,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
   const hydratedHtml = useMemo(() => {
     if (!doc) return '';
     const clean = sanitizeEditorHtml(doc.content);
-    if (!attachments.length || typeof DOMParser === 'undefined') return clean;
+    if (typeof DOMParser === 'undefined') return clean;
 
     const map = new Map(attachments.map((a) => [a.id, a]));
     const parsed = new DOMParser().parseFromString(clean, 'text/html');
@@ -41,8 +42,13 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
       const img = fig.querySelector<HTMLImageElement>('img[data-att-id]');
       const attId = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
       const att = attId ? map.get(attId) : undefined;
-      if (img && att) {
-        img.setAttribute('src', att.dataUrl);
+      if (img) {
+        img.setAttribute('loading', 'eager');
+        img.setAttribute('decoding', 'sync');
+        if (att) {
+          const { fullUrl } = getCachedAttachmentUrls(att);
+          img.setAttribute('src', fullUrl || att.dataUrl);
+        }
       }
     });
     return parsed.body.innerHTML;
@@ -51,7 +57,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
   if (!doc) return null;
 
   return (
-    <div className="hidden print-only p-10 max-w-3xl mx-auto text-gray-900 bg-white">
+    <div
+      id="ink-print-sheet"
+      aria-hidden="true"
+      className="print-only p-10 max-w-3xl mx-auto text-gray-900 bg-white"
+    >
       <div className="border-b border-gray-300 pb-4 mb-6">
         <div className="text-xs uppercase tracking-widest text-gray-500 mb-2">
           PRATIK&apos;S PEN Manuscript · {doc.collection}

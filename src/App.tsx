@@ -1305,11 +1305,37 @@ export default function App() {
     }
   };
 
-  const handlePrintDocument = (doc: VaultDocument) => {
+  const handlePrintDocument = async (doc: VaultDocument) => {
     setPrintDoc(doc);
-    setTimeout(() => {
-      window.print();
-    }, 100);
+    // Allow React to mount/update #ink-print-sheet and wait for all inline images to finish decoding
+    await new Promise<void>((resolve) =>
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+    );
+    const sheet = document.getElementById('ink-print-sheet');
+    if (sheet) {
+      const imgs = Array.from(sheet.querySelectorAll<HTMLImageElement>('img'));
+      if (imgs.length > 0) {
+        const waitForImages = Promise.all(
+          imgs.map(async (img) => {
+            if (!img.complete) {
+              await new Promise<void>((res) => {
+                const done = () => res();
+                img.addEventListener('load', done, { once: true });
+                img.addEventListener('error', done, { once: true });
+              });
+            }
+            if (typeof img.decode === 'function') {
+              await img.decode().catch(() => {});
+            }
+          })
+        );
+        await Promise.race([
+          waitForImages,
+          new Promise<void>((res) => window.setTimeout(res, 2500)),
+        ]);
+      }
+    }
+    window.print();
   };
 
   const handleRunMigration = async () => {
@@ -2080,7 +2106,7 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Printable Manuscript Overlay for PDF Export */}
-      <PrintSheet doc={printDoc} attachments={attachments} />
+      <PrintSheet doc={printDoc || primaryDoc} attachments={attachments} />
     </>
   );
 }

@@ -505,6 +505,22 @@
   user-select: text;
 }
 
+/* Keep print sheet rendered off-screen so images decode eagerly before Print / Save PDF */
+@media screen {
+  .print-only {
+    position: fixed;
+    left: -10000px;
+    top: 0;
+    width: 768px;
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: -1;
+  }
+}
+
 /* Print stylesheet for PDF manuscript export */
 @media print {
   body {
@@ -516,12 +532,32 @@
   }
   .print-only {
     display: block !important;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
   }
+  div.ink-image-row,
   figure.ink-image-block {
     break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  figure.ink-image-block {
     border-color: #d1d5db !important;
     background: #ffffff !important;
     box-shadow: none !important;
+  }
+  figure.ink-image-block img {
+    display: block !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   figure.ink-image-block figcaption.ink-image-caption {
     color: #4b5563 !important;

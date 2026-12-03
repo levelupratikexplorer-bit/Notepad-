@@ -2838,7 +2838,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    exportDocumentAsHtml(doc, attachments);
+                    const latestDoc =
+                      pendingPatchRef.current?.docId === doc.id
+                        ? { ...doc, ...pendingPatchRef.current.patch }
+                        : doc;
+                    flushPendingSave();
+                    exportDocumentAsHtml(latestDoc, attachments);
                     setShowExportMenu(false);
                   }}
                   className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
@@ -2849,8 +2854,13 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const latestDoc =
+                      pendingPatchRef.current?.docId === doc.id
+                        ? { ...doc, ...pendingPatchRef.current.patch }
+                        : doc;
+                    flushPendingSave();
                     setShowExportMenu(false);
-                    onPrintDocument(doc);
+                    onPrintDocument(latestDoc);
                   }}
                   className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
                 >
