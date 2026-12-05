@@ -36,6 +36,7 @@ import {
   Mic,
   Minimize2,
   Music,
+  Pencil,
   Pin,
   Plus,
   Printer,
@@ -249,6 +250,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [isEditingCaption, setIsEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
   const isComposingCaptionRef = useRef(false);
+  const [isRenamingMedia, setIsRenamingMedia] = useState(false);
+  const [mediaNameDraft, setMediaNameDraft] = useState('');
+  const isComposingMediaNameRef = useRef(false);
+  const skipRenameBlurRef = useRef(false);
+  const [renamingVaultMediaId, setRenamingVaultMediaId] = useState<string | null>(null);
+  const [vaultMediaNameDraft, setVaultMediaNameDraft] = useState('');
   const [resizingLabel, setResizingLabel] = useState<string | null>(null);
 
   // Fullscreen image viewer state
@@ -491,6 +498,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     if (selectedMediaRef.current && !selectedMediaRef.current.isConnected) {
       selectedMediaRef.current = null;
       setIsEditingCaption(false);
+      setIsRenamingMedia(false);
     }
     if (hoveredFigureRef.current && !hoveredFigureRef.current.isConnected) {
       hoveredFigureRef.current = null;
@@ -698,6 +706,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       setSelectedMediaMeta(null);
       setHoveredMeta(null);
       setIsEditingCaption(false);
+      setIsRenamingMedia(false);
+      setRenamingVaultMediaId(null);
       setImageError(null);
       setShowMediaPicker(false);
       setRecorderModalMode(null);
@@ -729,6 +739,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         setSelectedMediaMeta(null);
         setHoveredMeta(null);
         setIsEditingCaption(false);
+        setIsRenamingMedia(false);
+        setRenamingVaultMediaId(null);
         editorRef.current.innerHTML = cleanIncoming;
         hydrateEditorImages();
         resetEditorHistory(doc.id, cleanIncoming);
@@ -856,9 +868,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         setSelectedMediaMeta(meta);
         if (!isSameMedia) {
           setCaptionDraft(meta?.caption || '');
+          setMediaNameDraft(meta?.title || '');
+          setIsRenamingMedia(false);
         }
       } else {
         setSelectedMediaMeta(null);
+        setIsRenamingMedia(false);
         if (!selectedFigureRef.current) {
           setIsEditingCaption(false);
         }
@@ -877,6 +892,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         selectedMediaRef.current.classList.remove('is-selected');
         selectedMediaRef.current = null;
         setSelectedMediaMeta(null);
+        setIsRenamingMedia(false);
       }
       selectedFigureRef.current = figureEl;
       if (figureEl) {
@@ -2040,6 +2056,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       if (target.closest('figcaption.ink-image-caption')) {
         e.preventDefault();
         selectMediaBlock(mediaFig);
+        setIsRenamingMedia(false);
         setIsEditingCaption(true);
         return;
       }
@@ -2933,6 +2950,50 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     a.remove();
   };
 
+  const applyMediaTitleUpdate = (
+    attId: string | null,
+    rawTitle: string,
+    preferredFig?: HTMLElement | null
+  ) => {
+    const trimmed = rawTitle.trim().slice(0, 200);
+    if (!trimmed) return;
+    const root = editorRef.current;
+    const targets: HTMLElement[] = [];
+    if (root && attId) {
+      root.querySelectorAll<HTMLElement>('figure.ink-media-block').forEach((el) => {
+        if (el.getAttribute('data-att-id') === attId) {
+          targets.push(el);
+        }
+      });
+    }
+    if (preferredFig && preferredFig.isConnected && !targets.includes(preferredFig)) {
+      targets.push(preferredFig);
+    }
+    targets.forEach((target) => {
+      target.setAttribute('data-title', trimmed);
+      const titleEl = target.querySelector('.ink-media-title');
+      if (titleEl) {
+        titleEl.textContent = trimmed;
+      }
+    });
+    if (targets.length > 0) {
+      handleEditorInput();
+    }
+    if (selectedMediaRef.current?.isConnected) {
+      setSelectedMediaMeta(readMediaMeta(selectedMediaRef.current));
+    }
+    if (attId) {
+      void onUpdateAttachment(attId, { name: trimmed });
+    }
+  };
+
+  const handleRenameActiveMedia = (rawTitle: string) => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    const attId = fig.getAttribute('data-att-id');
+    applyMediaTitleUpdate(attId, rawTitle, fig);
+  };
+
   const handleRemoveActiveMedia = () => {
     const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
     if (!fig) return;
@@ -3805,6 +3866,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               setShowImagePicker(false);
               setShowWikiPicker(false);
               setShowToolbarHighlightPicker(false);
+              setRenamingVaultMediaId(null);
               setShowMediaPicker((prev) => !prev);
             }}
             title="Record sound/video or upload audio & video files"
@@ -3886,38 +3948,105 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                     {reusableVaultMedia.map((att) => {
                       const isVid = getAttachmentMediaKind(att) === 'video';
                       const { thumbUrl } = getCachedAttachmentUrls(att);
+                      const isEditingRow = renamingVaultMediaId === att.id;
                       return (
-                        <button
+                        <div
                           key={att.id}
-                          type="button"
-                          onClick={() => void handleReuseVaultAttachment(att)}
-                          title={`Insert "${att.name}"`}
-                          className="w-full flex items-center gap-2.5 p-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] text-left transition-colors cursor-pointer"
+                          className="w-full flex items-center gap-1.5 p-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] transition-colors"
                         >
-                          {isVid && thumbUrl ? (
-                            <img
-                              src={thumbUrl}
-                              alt={att.name}
-                              className="w-10 h-8 rounded object-cover shrink-0 bg-black"
-                            />
+                          {isEditingRow ? (
+                            <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={vaultMediaNameDraft}
+                                maxLength={200}
+                                onChange={(e) => setVaultMediaNameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const next = vaultMediaNameDraft.trim();
+                                    if (next) {
+                                      applyMediaTitleUpdate(att.id, next);
+                                    }
+                                    setRenamingVaultMediaId(null);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setRenamingVaultMediaId(null);
+                                  }
+                                }}
+                                placeholder="Recording name..."
+                                className="flex-1 min-w-0 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = vaultMediaNameDraft.trim();
+                                  if (next) {
+                                    applyMediaTitleUpdate(att.id, next);
+                                  }
+                                  setRenamingVaultMediaId(null);
+                                }}
+                                title="Save Name"
+                                className="p-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer shrink-0"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingVaultMediaId(null)}
+                                title="Cancel"
+                                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
                           ) : (
-                            <div className="w-10 h-8 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-                              <Music className="w-4 h-4" />
-                            </div>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleReuseVaultAttachment(att)}
+                                title={`Insert "${att.name}"`}
+                                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                              >
+                                {isVid && thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={att.name}
+                                    className="w-10 h-8 rounded object-cover shrink-0 bg-black"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-8 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                                    <Music className="w-4 h-4" />
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                                    {att.name}
+                                  </div>
+                                  <div className="text-[10px] text-[var(--text-muted)] font-mono-tabular">
+                                    {isVid ? 'Video' : 'Sound'}
+                                    {att.durationSeconds !== undefined
+                                      ? ` · ${formatMediaDuration(att.durationSeconds)}`
+                                      : ''}
+                                    {` · ${formatFileSizeShort(att.sizeBytes)}`}
+                                  </div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingVaultMediaId(att.id);
+                                  setVaultMediaNameDraft(att.name);
+                                }}
+                                title="Rename Recording"
+                                className="p-1.5 rounded text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer shrink-0"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           )}
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium text-[var(--text-primary)] truncate">
-                              {att.name}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-muted)] font-mono-tabular">
-                              {isVid ? 'Video' : 'Sound'}
-                              {att.durationSeconds !== undefined
-                                ? ` · ${formatMediaDuration(att.durationSeconds)}`
-                                : ''}
-                              {` · ${formatFileSizeShort(att.sizeBytes)}`}
-                            </div>
-                          </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -4900,7 +5029,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               Math.min(containerWidth - Math.min(containerWidth, 440), selectedMediaMeta.rect.left)
             );
             const placeBelow = selectedMediaMeta.rect.top < 84;
-            const hideForTopCaption = isEditingCaption && placeBelow;
+            const hideForTopCaption = (isEditingCaption || isRenamingMedia) && placeBelow;
             if (hideForTopCaption) return null;
 
             return (
@@ -5005,7 +5134,31 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setIsEditingCaption((prev) => !prev)}
+                  onClick={() => {
+                    skipRenameBlurRef.current = false;
+                    if (!isRenamingMedia) {
+                      setMediaNameDraft(selectedMediaMeta.title);
+                      setIsEditingCaption(false);
+                    }
+                    setIsRenamingMedia((prev) => !prev);
+                  }}
+                  title="Rename Recording"
+                  className={`px-1.5 py-1 rounded inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                    isRenamingMedia
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span className="text-[10px] font-medium">Rename</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRenamingMedia(false);
+                    setIsEditingCaption((prev) => !prev);
+                  }}
                   title="Add / Edit Note Caption"
                   className={`p-1 rounded transition-colors cursor-pointer ${
                     isEditingCaption || selectedMediaMeta.caption
@@ -5131,6 +5284,117 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold cursor-pointer"
                 >
                   Done
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* Inline Media Rename Bar */}
+          {selectedMediaMeta && selectedMediaRef.current?.isConnected && isRenamingMedia && (() => {
+            const containerWidth = canvasContainerRef.current?.clientWidth || 720;
+            const barWidth = Math.min(
+              containerWidth,
+              Math.max(260, selectedMediaMeta.rect.width)
+            );
+            const barLeft = Math.max(
+              0,
+              Math.min(containerWidth - barWidth, selectedMediaMeta.rect.left)
+            );
+            return (
+              <div
+                data-image-toolbar="true"
+                style={{
+                  top: `${selectedMediaMeta.rect.bottom + 8}px`,
+                  left: `${barLeft}px`,
+                  width: `${barWidth}px`,
+                }}
+                className="no-print absolute z-30 p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 max-w-full"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={mediaNameDraft}
+                  maxLength={200}
+                  placeholder={
+                    selectedMediaMeta.mediaType === 'video'
+                      ? 'Rename video recording...'
+                      : 'Rename sound recording...'
+                  }
+                  onCompositionStart={() => {
+                    isComposingMediaNameRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingMediaNameRef.current = false;
+                    setMediaNameDraft(e.currentTarget.value);
+                  }}
+                  onChange={(e) => {
+                    setMediaNameDraft(e.target.value);
+                  }}
+                  onBlur={(e) => {
+                    isComposingMediaNameRef.current = false;
+                    if (skipRenameBlurRef.current) {
+                      skipRenameBlurRef.current = false;
+                      return;
+                    }
+                    const finalVal = e.currentTarget.value.trim();
+                    if (finalVal) {
+                      handleRenameActiveMedia(finalVal);
+                    } else {
+                      setMediaNameDraft(selectedMediaMeta.title);
+                    }
+                    setIsRenamingMedia(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isComposingMediaNameRef.current) {
+                      e.preventDefault();
+                      skipRenameBlurRef.current = true;
+                      const finalVal = e.currentTarget.value.trim();
+                      if (finalVal) {
+                        handleRenameActiveMedia(finalVal);
+                      } else {
+                        setMediaNameDraft(selectedMediaMeta.title);
+                      }
+                      setIsRenamingMedia(false);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      isComposingMediaNameRef.current = false;
+                      skipRenameBlurRef.current = true;
+                      setMediaNameDraft(selectedMediaMeta.title);
+                      setIsRenamingMedia(false);
+                    }
+                  }}
+                  className="flex-1 min-w-0 bg-[var(--bg-inset)] border border-[var(--border-hairline)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    isComposingMediaNameRef.current = false;
+                    skipRenameBlurRef.current = true;
+                    setMediaNameDraft(selectedMediaMeta.title);
+                    setIsRenamingMedia(false);
+                  }}
+                  className="px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    isComposingMediaNameRef.current = false;
+                    skipRenameBlurRef.current = true;
+                    const finalVal = mediaNameDraft.trim();
+                    if (finalVal) {
+                      handleRenameActiveMedia(finalVal);
+                    } else {
+                      setMediaNameDraft(selectedMediaMeta.title);
+                    }
+                    setIsRenamingMedia(false);
+                  }}
+                  className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold cursor-pointer"
+                >
+                  Save
                 </button>
               </div>
             );
