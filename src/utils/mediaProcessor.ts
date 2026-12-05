@@ -1,6 +1,6 @@
 import type { AttachmentMediaKind, AttachmentMimeType, VaultAttachment } from '../types/vault';
 
-const MAX_MEDIA_FILE_BYTES = 25 * 1024 * 1024; // 25 MB input limit
+const MAX_MEDIA_FILE_BYTES = 200 * 1024 * 1024; // 200 MB input limit
 export const MAX_CLOUD_SYNC_DATA_URL_CHARS = 650000; // Matches Firestore 1MB document safety cap
 
 export function getAttachmentMediaKind(att: Pick<VaultAttachment, 'mimeType'>): AttachmentMediaKind {
@@ -284,7 +284,7 @@ export async function processAudioVideoBlob(
     throw new Error(`"${options.name}" is empty.`);
   }
   if (blobOrFile.size > MAX_MEDIA_FILE_BYTES) {
-    throw new Error(`"${options.name}" exceeds the 25 MB size limit.`);
+    throw new Error(`"${options.name}" exceeds the 200 MB size limit.`);
   }
 
   options.onProgress?.(10);

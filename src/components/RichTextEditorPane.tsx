@@ -3870,7 +3870,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               </button>
 
               <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Supports MP3, WAV, M4A, OGG, WebM, MP4, MOV (up to 25 MB), or drag & drop straight into your note.
+                Supports MP3, WAV, M4A, OGG, WebM, MP4, MOV (up to 200 MB), or drag & drop straight into your note.
               </div>
 
               <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
