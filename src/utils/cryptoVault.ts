@@ -3,20 +3,44 @@ import type { EncryptedBlob, VaultData } from '../types/vault';
 const PBKDF2_ITERATIONS = 310000;
 
 function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...sub));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  const clean = b64.replace(/\s+/g, '');
+  const chunkChars = 65536;
+  if (clean.length <= chunkChars) {
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
   }
-  return bytes;
+  const chunks: Uint8Array[] = [];
+  let totalLen = 0;
+  for (let offset = 0; offset < clean.length; offset += chunkChars) {
+    const binary = atob(clean.slice(offset, offset + chunkChars));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    chunks.push(bytes);
+    totalLen += bytes.length;
+  }
+  const merged = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.length;
+  }
+  return merged;
 }
 
 export function generateRandomSalt(): string {
@@ -220,4 +244,70 @@ export async function decryptWithStandalonePassphrase(
   blob: EncryptedBlob
 ): Promise<VaultData> {
   return decryptJsonWithStandalonePassphrase<VaultData>(passphrase, salt, blob);
+}
+
+export async function encryptBinaryWithDek(
+  dek: CryptoKey,
+  buffer: ArrayBuffer
+): Promise<{ iv: Uint8Array; ciphertext: ArrayBuffer }> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    dek,
+    buffer
+  );
+  return { iv, ciphertext };
+}
+
+export async function decryptBinaryWithDek(
+  dek: CryptoKey,
+  iv: Uint8Array,
+  ciphertext: ArrayBuffer
+): Promise<ArrayBuffer> {
+  return crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    dek,
+    ciphertext
+  );
+}
+
+export async function deriveStandaloneKey(
+  passphrase: string,
+  saltB64: string
+): Promise<CryptoKey> {
+  return deriveKek(passphrase, saltB64);
+}
+
+export async function encryptBinaryWithKey(
+  key: CryptoKey,
+  buffer: ArrayBuffer
+): Promise<Uint8Array> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    buffer
+  );
+  const packed = new Uint8Array(12 + cipherBuf.byteLength);
+  packed.set(iv, 0);
+  packed.set(new Uint8Array(cipherBuf), 12);
+  return packed;
+}
+
+export async function decryptBinaryWithKey(
+  key: CryptoKey,
+  packed: Uint8Array
+): Promise<ArrayBuffer> {
+  if (packed.byteLength <= 12) {
+    throw new Error('Corrupted encrypted binary media payload.');
+  }
+  const iv = packed.subarray(0, 12);
+  const ciphertext = packed.subarray(12);
+  return crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    key,
+    ciphertext as BufferSource
+  );
 }

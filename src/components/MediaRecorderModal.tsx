@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 import type { AttachmentMimeType, VaultAttachment } from '../types/vault';
 import {
+  CLOUD_SYNCABLE_MEDIA_BYTES,
   formatFileSizeShort,
   formatMediaDuration,
-  isCloudSyncableAttachment,
   processAudioVideoBlob,
 } from '../utils/mediaProcessor';
 
@@ -126,6 +126,7 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
   }, [stopMeterAndTimer]);
 
   const clearPreview = useCallback(() => {
+    chunksRef.current = [];
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -136,6 +137,7 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
 
   const startAnalyser = useCallback((stream: MediaStream) => {
     try {
+      if (stream.getAudioTracks().length === 0) return;
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
@@ -325,7 +327,14 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
         setStage('review');
       };
 
-      recorder.start(250);
+      recorder.onerror = () => {
+        stopHardwareStream();
+        chunksRef.current = [];
+        setErrorMsg('Recording stopped due to a device or encoding error. Please try again.');
+        setStage('idle');
+      };
+
+      recorder.start(1000);
       setStage('recording');
       startTimerTick();
     } catch (err) {
@@ -402,12 +411,7 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
 
   const estimatedBytes = recordedBlob?.size || 0;
   const approxFitsCloud =
-    recordedBlob !== null &&
-    isCloudSyncableAttachment({
-      sizeBytes: estimatedBytes,
-      dataUrl: 'x'.repeat(Math.ceil((estimatedBytes * 4) / 3) + 40),
-      thumbnailDataUrl: 'x',
-    });
+    recordedBlob !== null && estimatedBytes <= CLOUD_SYNCABLE_MEDIA_BYTES;
 
   return (
     <div
@@ -450,8 +454,9 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
 
           <button
             type="button"
+            disabled={isSaving}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover-subtle)] cursor-pointer disabled:opacity-40"
             aria-label="Close recorder"
           >
             <X className="w-4 h-4" />

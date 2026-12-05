@@ -100,6 +100,7 @@ export interface VaultAttachment {
   sizeBytes: number;
   durationSeconds?: number;
   dataUrl: string;
+  mediaBlob?: Blob;
   thumbnailDataUrl: string;
   noteIds: string[];
   createdAt: string;

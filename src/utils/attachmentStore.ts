@@ -1,5 +1,14 @@
-import type { EncryptedBlob, VaultAttachment } from '../types/vault';
-import { decryptJsonWithDek, encryptJsonWithDek } from './cryptoVault';
+import type {
+  AttachmentMimeType,
+  EncryptedBlob,
+  VaultAttachment,
+} from '../types/vault';
+import {
+  decryptBinaryWithDek,
+  decryptJsonWithDek,
+  encryptBinaryWithDek,
+  encryptJsonWithDek,
+} from './cryptoVault';
 
 const IDB_NAME = 'pratiks_pen_attachments_v1';
 const IDB_STORE = 'attachments';
@@ -9,6 +18,9 @@ interface StoredAttachmentRecord {
   id: string;
   encrypted: boolean;
   blob?: EncryptedBlob;
+  mediaIv?: Uint8Array;
+  mediaCipher?: ArrayBuffer;
+  mediaMimeType?: AttachmentMimeType;
   plain?: VaultAttachment;
   updatedAt: string;
 }
@@ -17,6 +29,8 @@ const memoryBlobCache = new Map<
   string,
   { fullUrl: string; thumbUrl: string; updatedAt: string }
 >();
+
+const syncedRecordMeta = new Map<string, { updatedAt: string; encrypted: boolean }>();
 
 function openAttachmentDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -52,14 +66,39 @@ async function readAllRecords(): Promise<StoredAttachmentRecord[]> {
   });
 }
 
+async function readAllRecordKeys(): Promise<string[]> {
+  const db = await openAttachmentDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      resolve(((req.result as IDBValidKey[]) || []).map(String));
+    };
+    req.onerror = () =>
+      reject(req.error || new Error('Failed to list attachment keys in IndexedDB.'));
+    tx.oncomplete = () => db.close();
+  });
+}
+
+function mapIdbWriteError(err: DOMException | null): Error {
+  if (err?.name === 'QuotaExceededError') {
+    return new Error(
+      'Browser storage is full. Please free up disk space or remove large unused recordings.'
+    );
+  }
+  return err || new Error('Failed to write attachment to IndexedDB.');
+}
+
 async function putRecord(record: StoredAttachmentRecord): Promise<void> {
   const db = await openAttachmentDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
     const req = store.put(record);
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to write attachment to IndexedDB.'));
+    req.onerror = () => reject(mapIdbWriteError(req.error));
+    tx.onerror = () => reject(mapIdbWriteError(tx.error));
+    tx.onabort = () => reject(mapIdbWriteError(tx.error));
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -82,21 +121,6 @@ async function deleteRecordById(id: string): Promise<void> {
   });
 }
 
-async function clearAllRecords(): Promise<void> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.clear();
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to clear attachment database.'));
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-  });
-}
-
 export async function saveAttachmentToStore(
   attachment: VaultAttachment,
   dek: CryptoKey | null,
@@ -104,15 +128,31 @@ export async function saveAttachmentToStore(
 ): Promise<void> {
   if (encryptionEnabled) {
     if (!dek) {
-      throw new Error('Vault must be unlocked to store encrypted image attachments.');
+      throw new Error('Vault must be unlocked to store encrypted attachments.');
     }
-    const blob = await encryptJsonWithDek(dek, attachment);
-    await putRecord({
-      id: attachment.id,
-      encrypted: true,
-      blob,
-      updatedAt: attachment.updatedAt,
-    });
+    if (attachment.mediaBlob instanceof Blob) {
+      const { mediaBlob, ...metaOnly } = attachment;
+      const metaBlob = await encryptJsonWithDek(dek, { ...metaOnly, dataUrl: '' });
+      const rawBuffer = await mediaBlob.arrayBuffer();
+      const { iv, ciphertext } = await encryptBinaryWithDek(dek, rawBuffer);
+      await putRecord({
+        id: attachment.id,
+        encrypted: true,
+        blob: metaBlob,
+        mediaIv: iv,
+        mediaCipher: ciphertext,
+        mediaMimeType: attachment.mimeType,
+        updatedAt: attachment.updatedAt,
+      });
+    } else {
+      const blob = await encryptJsonWithDek(dek, attachment);
+      await putRecord({
+        id: attachment.id,
+        encrypted: true,
+        blob,
+        updatedAt: attachment.updatedAt,
+      });
+    }
   } else {
     await putRecord({
       id: attachment.id,
@@ -121,6 +161,11 @@ export async function saveAttachmentToStore(
       updatedAt: attachment.updatedAt,
     });
   }
+
+  syncedRecordMeta.set(attachment.id, {
+    updatedAt: attachment.updatedAt,
+    encrypted: encryptionEnabled,
+  });
 }
 
 export async function saveAllAttachmentsToStore(
@@ -131,10 +176,68 @@ export async function saveAllAttachmentsToStore(
   if (encryptionEnabled && !dek) {
     throw new Error('Vault must be unlocked to write encrypted attachments.');
   }
-  await clearAllRecords();
+
+  const existingKeys = await readAllRecordKeys();
+  const existingKeySet = new Set(existingKeys);
+  const nextIdSet = new Set(attachments.map((a) => a.id));
+
+  for (const existingId of existingKeys) {
+    if (!nextIdSet.has(existingId)) {
+      await deleteRecordById(existingId);
+      syncedRecordMeta.delete(existingId);
+    }
+  }
+
   for (const att of attachments) {
+    const cachedMeta = syncedRecordMeta.get(att.id);
+    if (
+      existingKeySet.has(att.id) &&
+      cachedMeta &&
+      cachedMeta.updatedAt === att.updatedAt &&
+      cachedMeta.encrypted === encryptionEnabled
+    ) {
+      continue;
+    }
     await saveAttachmentToStore(att, dek, encryptionEnabled);
   }
+}
+
+export function dataUrlToBlobSync(dataUrl: string): Blob | null {
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma === -1) return null;
+    const header = dataUrl.slice(0, comma);
+    const mimeMatch = header.match(/data:([^;]+);base64/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const b64 = dataUrl.slice(comma + 1).replace(/\s+/g, '');
+    const chunkChars = 65536; // Must be a multiple of 4
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    for (let offset = 0; offset < b64.length; offset += chunkChars) {
+      const bin = atob(b64.slice(offset, offset + chunkChars));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      parts.push(bytes);
+    }
+    return new Blob(parts, { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+function normalizeLoadedAttachment(att: VaultAttachment): VaultAttachment {
+  if (!att.mediaBlob && att.dataUrl && att.dataUrl.length > 700000) {
+    const converted = dataUrlToBlobSync(att.dataUrl);
+    if (converted) {
+      return {
+        ...att,
+        dataUrl: '',
+        mediaBlob: converted,
+      };
+    }
+  }
+  return att;
 }
 
 export async function loadAttachmentsFromStore(
@@ -150,16 +253,39 @@ export async function loadAttachmentsFromStore(
         if (!dek) continue;
         try {
           const decrypted = await decryptJsonWithDek<VaultAttachment>(dek, rec.blob);
-          results.push(decrypted);
+          if (rec.mediaIv && rec.mediaCipher) {
+            const plainBuffer = await decryptBinaryWithDek(
+              dek,
+              rec.mediaIv instanceof Uint8Array
+                ? rec.mediaIv
+                : new Uint8Array(rec.mediaIv),
+              rec.mediaCipher
+            );
+            decrypted.mediaBlob = new Blob([plainBuffer], {
+              type: rec.mediaMimeType || decrypted.mimeType,
+            });
+          }
+          const normalized = normalizeLoadedAttachment(decrypted);
+          syncedRecordMeta.set(normalized.id, {
+            updatedAt: normalized.updatedAt,
+            encrypted: true,
+          });
+          results.push(normalized);
         } catch {
           // Skip attachments that fail integrity verification
         }
       } else if (!rec.encrypted && rec.plain) {
+        const normalized = normalizeLoadedAttachment(rec.plain);
         if (encryptionEnabled && dek) {
           // Auto-upgrade plaintext record into encrypted storage
-          await saveAttachmentToStore(rec.plain, dek, true);
+          await saveAttachmentToStore(normalized, dek, true);
+        } else {
+          syncedRecordMeta.set(normalized.id, {
+            updatedAt: normalized.updatedAt,
+            encrypted: false,
+          });
         }
-        results.push(rec.plain);
+        results.push(normalized);
       }
     }
 
@@ -179,6 +305,7 @@ export async function deleteAttachmentFromStore(id: string): Promise<void> {
     if (cached.thumbUrl.startsWith('blob:')) URL.revokeObjectURL(cached.thumbUrl);
     memoryBlobCache.delete(id);
   }
+  syncedRecordMeta.delete(id);
   try {
     await deleteRecordById(id);
   } catch (err) {
@@ -187,23 +314,9 @@ export async function deleteAttachmentFromStore(id: string): Promise<void> {
 }
 
 function dataUrlToObjectUrl(dataUrl: string): string {
-  try {
-    const comma = dataUrl.indexOf(',');
-    if (comma === -1) return dataUrl;
-    const header = dataUrl.slice(0, comma);
-    const mimeMatch = header.match(/data:([^;]+);base64/i);
-    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-    const b64 = dataUrl.slice(comma + 1);
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    const blob = new Blob([bytes], { type: mime });
-    return URL.createObjectURL(blob);
-  } catch {
-    return dataUrl;
-  }
+  if (!dataUrl) return '';
+  const blob = dataUrlToBlobSync(dataUrl);
+  return blob ? URL.createObjectURL(blob) : dataUrl;
 }
 
 export function getCachedAttachmentUrls(attachment: VaultAttachment): {
@@ -218,13 +331,36 @@ export function getCachedAttachmentUrls(attachment: VaultAttachment): {
     if (existing.fullUrl.startsWith('blob:')) URL.revokeObjectURL(existing.fullUrl);
     if (existing.thumbUrl.startsWith('blob:')) URL.revokeObjectURL(existing.thumbUrl);
   }
-  const fullUrl = dataUrlToObjectUrl(attachment.dataUrl);
-  const thumbUrl = dataUrlToObjectUrl(
-    attachment.thumbnailDataUrl || attachment.dataUrl
-  );
+  const fullUrl =
+    attachment.mediaBlob instanceof Blob
+      ? URL.createObjectURL(attachment.mediaBlob)
+      : dataUrlToObjectUrl(attachment.dataUrl);
+  const thumbUrl = attachment.thumbnailDataUrl
+    ? dataUrlToObjectUrl(attachment.thumbnailDataUrl)
+    : fullUrl;
   const entry = { fullUrl, thumbUrl, updatedAt: attachment.updatedAt };
   memoryBlobCache.set(attachment.id, entry);
   return entry;
+}
+
+export async function getAttachmentDataUrlAsync(
+  attachment: VaultAttachment
+): Promise<string> {
+  if (attachment.dataUrl) return attachment.dataUrl;
+  if (!(attachment.mediaBlob instanceof Blob)) return '';
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error(`Unable to read "${attachment.name}" for export.`));
+      }
+    };
+    reader.onerror = () =>
+      reject(new Error(`Failed to read "${attachment.name}" for export.`));
+    reader.readAsDataURL(attachment.mediaBlob!);
+  });
 }
 
 export function revokeAllCachedAttachmentUrls(): void {
@@ -233,6 +369,7 @@ export function revokeAllCachedAttachmentUrls(): void {
     if (entry.thumbUrl.startsWith('blob:')) URL.revokeObjectURL(entry.thumbUrl);
   }
   memoryBlobCache.clear();
+  syncedRecordMeta.clear();
 }
 
 export function extractAttachmentIdsFromHtml(html: string): string[] {

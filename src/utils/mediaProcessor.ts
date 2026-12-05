@@ -1,7 +1,8 @@
 import type { AttachmentMediaKind, AttachmentMimeType, VaultAttachment } from '../types/vault';
 
-const MAX_MEDIA_FILE_BYTES = 200 * 1024 * 1024; // 200 MB input limit
+export const MAX_MEDIA_FILE_BYTES = 200 * 1024 * 1024; // 200 MB input limit
 export const MAX_CLOUD_SYNC_DATA_URL_CHARS = 650000; // Matches Firestore 1MB document safety cap
+export const CLOUD_SYNCABLE_MEDIA_BYTES = 480 * 1024; // ~640 KB Base64 ceiling
 
 export function getAttachmentMediaKind(att: Pick<VaultAttachment, 'mimeType'>): AttachmentMediaKind {
   if (att.mimeType.startsWith('audio/')) return 'audio';
@@ -9,9 +10,15 @@ export function getAttachmentMediaKind(att: Pick<VaultAttachment, 'mimeType'>): 
   return 'image';
 }
 
-export function isCloudSyncableAttachment(att: Pick<VaultAttachment, 'dataUrl' | 'thumbnailDataUrl' | 'sizeBytes'>): boolean {
+export function isCloudSyncableAttachment(
+  att: Pick<VaultAttachment, 'dataUrl' | 'thumbnailDataUrl' | 'sizeBytes'> & {
+    mediaBlob?: Blob;
+  }
+): boolean {
   return (
+    !att.mediaBlob &&
     att.sizeBytes <= 1000000 &&
+    Boolean(att.dataUrl) &&
     att.dataUrl.length <= MAX_CLOUD_SYNC_DATA_URL_CHARS &&
     att.thumbnailDataUrl.length <= 120000
   );
@@ -159,14 +166,28 @@ async function probeMediaMetadata(
       const durationSeconds = await new Promise<number>((resolve) => {
         const audio = document.createElement('audio');
         audio.preload = 'metadata';
-        const timer = window.setTimeout(() => resolve(fallbackDurationSeconds || 0), 2000);
+        const releaseAudio = () => {
+          try {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+          } catch {
+            // ignore
+          }
+        };
+        const timer = window.setTimeout(() => {
+          releaseAudio();
+          resolve(fallbackDurationSeconds || 0);
+        }, 2500);
         audio.onloadedmetadata = () => {
           window.clearTimeout(timer);
           const d = Number.isFinite(audio.duration) ? audio.duration : fallbackDurationSeconds || 0;
+          releaseAudio();
           resolve(Math.max(0, Math.round(d)));
         };
         audio.onerror = () => {
           window.clearTimeout(timer);
+          releaseAudio();
           resolve(fallbackDurationSeconds || 0);
         };
         audio.src = objectUrl;
@@ -194,6 +215,13 @@ async function probeMediaMetadata(
       ) => {
         if (settled) return;
         settled = true;
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch {
+          // ignore
+        }
         resolve({
           durationSeconds: Math.max(0, Math.round(durationSeconds || fallbackDurationSeconds || 0)),
           width: Math.max(1, width || 640),
@@ -287,15 +315,24 @@ export async function processAudioVideoBlob(
     throw new Error(`"${options.name}" exceeds the 200 MB size limit.`);
   }
 
-  options.onProgress?.(10);
-  const rawDataUrl = await readBlobAsDataUrl(blobOrFile, options.name, options.onProgress);
+  options.onProgress?.(15);
+  let cleanDataUrl = '';
+  let mediaBlob: Blob | undefined;
 
-  // Normalize dataUrl header to the clean mimeType without ;codecs=... so <audio>/<video> and MIME checks stay consistent
-  const commaIdx = rawDataUrl.indexOf(',');
-  const b64Part = commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : '';
-  const cleanDataUrl = b64Part
-    ? `data:${options.mimeType};base64,${b64Part}`
-    : rawDataUrl;
+  if (blobOrFile.size <= CLOUD_SYNCABLE_MEDIA_BYTES) {
+    const rawDataUrl = await readBlobAsDataUrl(blobOrFile, options.name, options.onProgress);
+    // Normalize dataUrl header to the clean mimeType without ;codecs=... so <audio>/<video> and MIME checks stay consistent
+    const commaIdx = rawDataUrl.indexOf(',');
+    const b64Part = commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : '';
+    cleanDataUrl = b64Part ? `data:${options.mimeType};base64,${b64Part}` : rawDataUrl;
+  } else {
+    // Store large media (up to 200 MB) as native Blob to avoid multi-hundred-MB Base64 memory spikes
+    mediaBlob =
+      blobOrFile.type === options.mimeType
+        ? blobOrFile
+        : blobOrFile.slice(0, blobOrFile.size, options.mimeType);
+    options.onProgress?.(65);
+  }
 
   options.onProgress?.(85);
   const meta = await probeMediaMetadata(blobOrFile, options.kind, options.durationSeconds);
@@ -313,6 +350,7 @@ export async function processAudioVideoBlob(
     sizeBytes: Math.max(1, blobOrFile.size),
     durationSeconds: meta.durationSeconds,
     dataUrl: cleanDataUrl,
+    ...(mediaBlob ? { mediaBlob } : {}),
     thumbnailDataUrl: meta.thumbnailDataUrl,
     noteIds: options.noteId ? [options.noteId] : [],
     createdAt: nowIso,

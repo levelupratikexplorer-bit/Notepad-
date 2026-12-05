@@ -717,6 +717,17 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       setShowToolbarHighlightPicker(false);
       const cleanInitial = sanitizeEditorHtml(doc.content);
       if (editorRef.current) {
+        editorRef.current
+          .querySelectorAll<HTMLMediaElement>('audio, video')
+          .forEach((m) => {
+            try {
+              m.pause();
+              m.removeAttribute('src');
+              m.load();
+            } catch {
+              // ignore
+            }
+          });
         editorRef.current.innerHTML = cleanInitial;
         hydrateEditorImages();
       }
@@ -787,6 +798,17 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       flushPendingSave();
+      editorRef.current
+        ?.querySelectorAll<HTMLMediaElement>('audio, video')
+        .forEach((m) => {
+          try {
+            m.pause();
+            m.removeAttribute('src');
+            m.load();
+          } catch {
+            // ignore
+          }
+        });
     };
   }, []);
 
@@ -1418,7 +1440,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
     if (allProcessed.length === 0) return;
 
-    await onAddAttachments(allProcessed);
+    try {
+      await onAddAttachments(allProcessed);
+    } catch (err) {
+      setImageError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to save media attachment to browser storage.'
+      );
+      return;
+    }
 
     if (processedImages.length > 0) {
       if (options?.replaceTarget && options.replaceTarget.isConnected) {
@@ -2942,8 +2973,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const ext = extMap[att.mimeType] || 'webm';
     const baseName = (att.name || 'recording').replace(/[^a-z0-9\-_.\s]/gi, '_');
     const fileName = baseName.toLowerCase().endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
+    const { fullUrl } = getCachedAttachmentUrls(att);
+    const downloadUrl = fullUrl || att.dataUrl;
+    if (!downloadUrl) return;
     const a = document.createElement('a');
-    a.href = att.dataUrl;
+    a.href = downloadUrl;
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
@@ -3464,8 +3498,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                         ? { ...doc, ...pendingPatchRef.current.patch }
                         : doc;
                     flushPendingSave();
-                    exportDocumentAsHtml(latestDoc, attachments);
                     setShowExportMenu(false);
+                    void exportDocumentAsHtml(latestDoc, attachments).catch((err) => {
+                      setImageError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Failed to export HTML document.'
+                      );
+                    });
                   }}
                   className="w-full px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2 cursor-pointer"
                 >

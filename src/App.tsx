@@ -906,7 +906,7 @@ export default function App() {
         restoredData.documents.forEach((d) => {
           if (!q.dirtyDocBaseTimes[d.id]) q.dirtyDocBaseTimes[d.id] = d.updatedAt;
         });
-        nextAttachments.forEach((a) => {
+        nextAttachments.filter(isCloudSyncableAttachment).forEach((a) => {
           if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
         });
         q.settingsDirty = true;
@@ -1135,7 +1135,7 @@ export default function App() {
         q.dirtyAttachmentIds = q.dirtyAttachmentIds.filter((x) => x !== aid);
         if (!q.deletedAttachmentIds.includes(aid)) q.deletedAttachmentIds.push(aid);
       });
-      toUpdateAtts.forEach((att) => {
+      toUpdateAtts.filter(isCloudSyncableAttachment).forEach((att) => {
         if (!q.dirtyAttachmentIds.includes(att.id)) q.dirtyAttachmentIds.push(att.id);
       });
     }, 200);

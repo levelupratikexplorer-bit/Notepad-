@@ -1,10 +1,15 @@
 import JSZip from 'jszip';
 import type { VaultAttachment, VaultData, VaultDocument } from '../types/vault';
+import { getAttachmentDataUrlAsync } from './attachmentStore';
 import {
+  decryptBinaryWithKey,
   decryptJsonWithStandalonePassphrase,
   decryptWithStandalonePassphrase,
+  deriveStandaloneKey,
+  encryptBinaryWithKey,
   encryptJsonWithStandalonePassphrase,
   encryptWithStandalonePassphrase,
+  generateRandomSalt,
 } from './cryptoVault';
 import { htmlToPlainText, sanitizeEditorHtml } from './textMetrics';
 
@@ -48,7 +53,7 @@ export function exportDocumentAsMarkdown(doc: VaultDocument) {
   triggerDownload(blob, `${safeFileName(doc.title)}.md`);
 }
 
-export function exportDocumentAsHtml(
+export async function exportDocumentAsHtml(
   doc: VaultDocument,
   attachments: VaultAttachment[] = []
 ) {
@@ -57,6 +62,16 @@ export function exportDocumentAsHtml(
   if (typeof DOMParser !== 'undefined') {
     const map = new Map(attachments.map((a) => [a.id, a]));
     const parsed = new DOMParser().parseFromString(clean, 'text/html');
+    const resolvedDataUrls = new Map<string, string>();
+    const resolveAttUrl = async (att: VaultAttachment): Promise<string> => {
+      if (resolvedDataUrls.has(att.id)) {
+        return resolvedDataUrls.get(att.id) || '';
+      }
+      const url = await getAttachmentDataUrlAsync(att);
+      resolvedDataUrls.set(att.id, url);
+      return url;
+    };
+
     parsed.querySelectorAll<HTMLElement>('div.ink-image-row').forEach((row) => {
       const rowPct = Number(row.getAttribute('data-pct'));
       if (Number.isFinite(rowPct) && rowPct >= 25 && rowPct <= 100) {
@@ -64,7 +79,10 @@ export function exportDocumentAsHtml(
         row.style.maxWidth = `${Math.round(rowPct)}%`;
       }
     });
-    parsed.querySelectorAll<HTMLElement>('figure.ink-image-block').forEach((fig) => {
+    const imageFigs = Array.from(
+      parsed.querySelectorAll<HTMLElement>('figure.ink-image-block')
+    );
+    for (const fig of imageFigs) {
       const size = fig.getAttribute('data-size');
       const customW = Number(fig.getAttribute('data-width'));
       const customPct = Number(fig.getAttribute('data-pct'));
@@ -84,10 +102,14 @@ export function exportDocumentAsHtml(
       const aid = img?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
       const att = aid ? map.get(aid) : undefined;
       if (img && att) {
-        img.setAttribute('src', att.dataUrl);
+        const srcUrl = await resolveAttUrl(att);
+        if (srcUrl) img.setAttribute('src', srcUrl);
       }
-    });
-    parsed.querySelectorAll<HTMLElement>('figure.ink-media-block').forEach((fig) => {
+    }
+    const mediaFigs = Array.from(
+      parsed.querySelectorAll<HTMLElement>('figure.ink-media-block')
+    );
+    for (const fig of mediaFigs) {
       const pct = Number(fig.getAttribute('data-pct'));
       if (Number.isFinite(pct) && pct >= 25 && pct <= 100) {
         fig.style.width = `${Math.round(pct)}%`;
@@ -97,9 +119,10 @@ export function exportDocumentAsHtml(
       const aid = media?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
       const att = aid ? map.get(aid) : undefined;
       if (media && att) {
-        media.setAttribute('src', att.dataUrl);
+        const srcUrl = await resolveAttUrl(att);
+        if (srcUrl) media.setAttribute('src', srcUrl);
       }
-    });
+    }
     hydrated = parsed.body.innerHTML;
   }
 
@@ -382,21 +405,32 @@ export async function exportEncryptedZipBackup(
   attachments: VaultAttachment[] = []
 ) {
   const { salt, blob } = await encryptWithStandalonePassphrase(backupPassphrase, data);
+  const serializableAttachments = attachments.map((att) => {
+    if (att.mediaBlob instanceof Blob) {
+      const { mediaBlob: _blob, ...metaOnly } = att;
+      return { ...metaOnly, dataUrl: '' };
+    }
+    return att;
+  });
+  const blobAttachments = attachments.filter((att) => att.mediaBlob instanceof Blob);
+  const mediaSalt = blobAttachments.length > 0 ? generateRandomSalt() : undefined;
+
   const attEncrypted =
-    attachments.length > 0
-      ? await encryptJsonWithStandalonePassphrase(backupPassphrase, attachments)
+    serializableAttachments.length > 0
+      ? await encryptJsonWithStandalonePassphrase(backupPassphrase, serializableAttachments)
       : null;
   const zip = new JSZip();
 
   const manifest = {
     app: "PRATIK'S PEN",
-    formatVersion: 2,
+    formatVersion: blobAttachments.length > 0 ? 3 : 2,
     algorithm: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
     exportedAt: new Date().toISOString(),
     documentCount: data.documents.length,
     storyCount: data.stories.length,
     attachmentCount: attachments.length,
+    ...(mediaSalt ? { mediaSalt } : {}),
   };
 
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
@@ -404,8 +438,27 @@ export async function exportEncryptedZipBackup(
   if (attEncrypted) {
     zip.file(
       'attachments.enc.json',
-      JSON.stringify({ salt: attEncrypted.salt, blob: attEncrypted.blob }, null, 2)
+      JSON.stringify(
+        {
+          salt: attEncrypted.salt,
+          blob: attEncrypted.blob,
+          ...(mediaSalt ? { mediaSalt } : {}),
+        },
+        null,
+        2
+      )
     );
+  }
+
+  if (blobAttachments.length > 0 && mediaSalt) {
+    const mediaKey = await deriveStandaloneKey(backupPassphrase, mediaSalt);
+    const mediaFolder = zip.folder('media');
+    for (const att of blobAttachments) {
+      if (!att.mediaBlob || !mediaFolder) continue;
+      const rawBuf = await att.mediaBlob.arrayBuffer();
+      const packed = await encryptBinaryWithKey(mediaKey, rawBuf);
+      mediaFolder.file(`${att.id}.bin`, packed, { compression: 'STORE' });
+    }
   }
 
   const archive = await zip.generateAsync({ type: 'blob' });
@@ -414,7 +467,7 @@ export async function exportEncryptedZipBackup(
 }
 
 /**
- * Restores an encrypted PRATIK'S PEN .zip backup archive (including image attachments if present).
+ * Restores an encrypted PRATIK'S PEN .zip backup archive (including image, sound & video attachments if present).
  */
 export async function importEncryptedZipBackup(
   file: File,
@@ -443,6 +496,7 @@ export async function importEncryptedZipBackup(
     const attParsed = JSON.parse(attRaw) as {
       salt: string;
       blob: { iv: string; ciphertext: string };
+      mediaSalt?: string;
     };
     const decoded = await decryptJsonWithStandalonePassphrase<VaultAttachment[]>(
       backupPassphrase,
@@ -450,7 +504,41 @@ export async function importEncryptedZipBackup(
       attParsed.blob
     );
     if (Array.isArray(decoded)) {
-      attachments = decoded;
+      let mediaSalt = attParsed.mediaSalt;
+      if (!mediaSalt) {
+        const manifestFile = zip.file('manifest.json');
+        if (manifestFile) {
+          try {
+            const manifestParsed = JSON.parse(await manifestFile.async('string')) as {
+              mediaSalt?: string;
+            };
+            mediaSalt = manifestParsed.mediaSalt;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const mediaKey = mediaSalt
+        ? await deriveStandaloneKey(backupPassphrase, mediaSalt)
+        : null;
+
+      attachments = await Promise.all(
+        decoded.map(async (att) => {
+          if (mediaKey) {
+            const binFile = zip.file(`media/${att.id}.bin`);
+            if (binFile) {
+              const packed = await binFile.async('uint8array');
+              const plainBuf = await decryptBinaryWithKey(mediaKey, packed);
+              return {
+                ...att,
+                dataUrl: '',
+                mediaBlob: new Blob([plainBuf], { type: att.mimeType }),
+              };
+            }
+          }
+          return att;
+        })
+      );
     }
   }
 
