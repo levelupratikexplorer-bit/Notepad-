@@ -19,6 +19,7 @@ import {
   Eraser,
   Expand,
   FileText,
+  Film,
   Heading1,
   Heading2,
   Heading3,
@@ -32,7 +33,9 @@ import {
   Maximize,
   Maximize2,
   MessageSquareText,
+  Mic,
   Minimize2,
+  Music,
   Pin,
   Plus,
   Printer,
@@ -47,6 +50,7 @@ import {
   Undo2,
   Unlink,
   Upload,
+  Video as VideoIcon,
   X,
 } from 'lucide-react';
 import type {
@@ -73,6 +77,13 @@ import {
   processImageFile,
 } from '../utils/imageProcessor';
 import {
+  formatFileSizeShort,
+  formatMediaDuration,
+  getAttachmentMediaKind,
+  isSupportedAudioVideoFile,
+  processAudioVideoFile,
+} from '../utils/mediaProcessor';
+import {
   computeTextMetrics,
   extractWikiLinks,
   formatRelativeDate,
@@ -91,6 +102,7 @@ import {
 } from '../utils/textHighlight';
 import { HighlightPalettePopover } from './HighlightPalettePopover';
 import { ImageViewerModal, type ViewerImageItem } from './ImageViewerModal';
+import { MediaRecorderModal } from './MediaRecorderModal';
 
 interface RichTextEditorPaneProps {
   doc: VaultDocument;
@@ -147,6 +159,23 @@ interface ImageBlockMeta {
   };
 }
 
+interface MediaBlockMeta {
+  attId: string;
+  mediaType: 'audio' | 'video';
+  title: string;
+  durationText: string;
+  align: 'left' | 'center' | 'right';
+  pct: number;
+  caption: string;
+  rect: {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    bottom: number;
+  };
+}
+
 export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   doc,
   allDocuments,
@@ -173,6 +202,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mediaFileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -182,6 +212,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   onUpdateDocRef.current = onUpdateDocument;
 
   const selectedFigureRef = useRef<HTMLElement | null>(null);
+  const selectedMediaRef = useRef<HTMLElement | null>(null);
   const hoveredFigureRef = useRef<HTMLElement | null>(null);
   const replaceTargetFigureRef = useRef<HTMLElement | null>(null);
   const besideTargetFigureRef = useRef<HTMLElement | null>(null);
@@ -196,12 +227,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showWikiPicker, setShowWikiPicker] = useState(false);
   const [showImagePicker, setShowImagePicker] = useState(false);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [recorderModalMode, setRecorderModalMode] = useState<'audio' | 'video' | null>(null);
   const [isAddingBesideMode, setIsAddingBesideMode] = useState(false);
   const [isVaultMultiSelect, setIsVaultMultiSelect] = useState(false);
   const [selectedVaultAttIds, setSelectedVaultAttIds] = useState<string[]>([]);
   const [newTag, setNewTag] = useState('');
 
-  // Image upload, drag-drop, error & contextual toolbar states
+  // Image & media upload, drag-drop, error & contextual toolbar states
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{
     label: string;
@@ -211,6 +244,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
 
   const [selectedMeta, setSelectedMeta] = useState<ImageBlockMeta | null>(null);
+  const [selectedMediaMeta, setSelectedMediaMeta] = useState<MediaBlockMeta | null>(null);
   const [hoveredMeta, setHoveredMeta] = useState<ImageBlockMeta | null>(null);
   const [isEditingCaption, setIsEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
@@ -268,6 +302,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   // Filter Vault Gallery to hide attachments exclusively belonging to hidden private notes
   const reusableVaultImages = useMemo(() => {
     return attachments.filter((att) => {
+      if (getAttachmentMediaKind(att) !== 'image') return false;
+      if (showPrivateFolders) return true;
+      if (!att.noteIds.length) return true;
+      return att.noteIds.some((nid) => docPrivacyMap.get(nid) !== true);
+    });
+  }, [attachments, showPrivateFolders, docPrivacyMap]);
+
+  const reusableVaultMedia = useMemo(() => {
+    return attachments.filter((att) => {
+      if (getAttachmentMediaKind(att) === 'image') return false;
       if (showPrivateFolders) return true;
       if (!att.noteIds.length) return true;
       return att.noteIds.some((nid) => docPrivacyMap.get(nid) !== true);
@@ -292,6 +336,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       el instanceof HTMLElement &&
         (el.classList.contains('ink-image-block') || el.classList.contains('ink-image-row'))
     );
+
+  const isMediaOrImageBlock = (el: Element | null): boolean =>
+    isImageBlockOrRow(el) ||
+    Boolean(el instanceof HTMLElement && el.classList.contains('ink-media-block'));
 
   const readFigureMeta = useCallback((figureEl: HTMLElement | null): ImageBlockMeta | null => {
     if (!figureEl || !canvasContainerRef.current || !figureEl.isConnected) return null;
@@ -390,17 +438,67 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     };
   }, []);
 
+  const readMediaMeta = useCallback((mediaEl: HTMLElement | null): MediaBlockMeta | null => {
+    if (!mediaEl || !canvasContainerRef.current || !mediaEl.isConnected) return null;
+    const attId = mediaEl.getAttribute('data-att-id') || '';
+    if (!attId) return null;
+
+    const containerRect = canvasContainerRef.current.getBoundingClientRect();
+    const figRect = mediaEl.getBoundingClientRect();
+    const editorWidth = Math.max(240, editorRef.current?.clientWidth || containerRect.width || 720);
+    const mediaType = mediaEl.getAttribute('data-media-type') === 'video' ? 'video' : 'audio';
+    const rawAlign = mediaEl.getAttribute('data-align');
+    const align: 'left' | 'center' | 'right' =
+      rawAlign === 'left' || rawAlign === 'right' ? rawAlign : 'center';
+    const rawPct = Number(mediaEl.getAttribute('data-pct'));
+    const pct =
+      Number.isFinite(rawPct) && rawPct >= 35 && rawPct <= 100
+        ? Math.round(rawPct)
+        : Math.max(35, Math.min(100, Math.round((figRect.width / editorWidth) * 100))) || 100;
+    const titleText =
+      mediaEl.getAttribute('data-title') ||
+      mediaEl.querySelector('.ink-media-title')?.textContent ||
+      (mediaType === 'video' ? 'Video Recording' : 'Sound Recording');
+    const durationText =
+      mediaEl.getAttribute('data-duration') ||
+      mediaEl.querySelector('.ink-media-duration')?.textContent ||
+      '0:00';
+    const captionEl = mediaEl.querySelector('figcaption.ink-image-caption');
+
+    return {
+      attId,
+      mediaType,
+      title: titleText,
+      durationText,
+      align,
+      pct,
+      caption: captionEl?.textContent || '',
+      rect: {
+        top: figRect.top - containerRect.top,
+        left: figRect.left - containerRect.left,
+        width: figRect.width,
+        height: figRect.height,
+        bottom: figRect.bottom - containerRect.top,
+      },
+    };
+  }, []);
+
   const refreshOverlayMetrics = useCallback(() => {
     if (selectedFigureRef.current && !selectedFigureRef.current.isConnected) {
       selectedFigureRef.current = null;
+      setIsEditingCaption(false);
+    }
+    if (selectedMediaRef.current && !selectedMediaRef.current.isConnected) {
+      selectedMediaRef.current = null;
       setIsEditingCaption(false);
     }
     if (hoveredFigureRef.current && !hoveredFigureRef.current.isConnected) {
       hoveredFigureRef.current = null;
     }
     setSelectedMeta(readFigureMeta(selectedFigureRef.current));
+    setSelectedMediaMeta(readMediaMeta(selectedMediaRef.current));
     setHoveredMeta(readFigureMeta(hoveredFigureRef.current));
-  }, [readFigureMeta]);
+  }, [readFigureMeta, readMediaMeta]);
 
   const hydrateEditorImages = useCallback(() => {
     const root = editorRef.current;
@@ -470,6 +568,42 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         fig.classList.add('is-missing');
       }
     });
+
+    const mediaBlocks = root.querySelectorAll<HTMLElement>('figure.ink-media-block');
+    mediaBlocks.forEach((fig) => {
+      const attId = fig.getAttribute('data-att-id');
+      if (!attId) return;
+      const customPct = Number(fig.getAttribute('data-pct'));
+      if (Number.isFinite(customPct) && customPct >= 35 && customPct <= 100) {
+        fig.style.width = `${Math.round(customPct)}%`;
+        fig.style.maxWidth = `${Math.round(customPct)}%`;
+      } else {
+        fig.style.removeProperty('width');
+        fig.style.removeProperty('max-width');
+      }
+
+      const att = attachmentMap.get(attId);
+      const mediaEl = fig.querySelector<HTMLMediaElement>('audio[data-att-id], video[data-att-id]');
+      if (!mediaEl) return;
+      if (att) {
+        fig.classList.remove('is-missing');
+        const { fullUrl } = getCachedAttachmentUrls(att);
+        if (mediaEl.getAttribute('src') !== fullUrl) {
+          mediaEl.src = fullUrl;
+        }
+        const titleEl = fig.querySelector('.ink-media-title');
+        if (titleEl && !titleEl.textContent?.trim()) {
+          titleEl.textContent = att.name;
+        }
+        const durEl = fig.querySelector('.ink-media-duration');
+        if (durEl && !durEl.textContent?.trim() && att.durationSeconds !== undefined) {
+          durEl.textContent = formatMediaDuration(att.durationSeconds);
+        }
+      } else {
+        fig.classList.add('is-missing');
+      }
+    });
+
     window.requestAnimationFrame(() => refreshOverlayMetrics());
   }, [attachmentMap, refreshOverlayMetrics]);
 
@@ -558,11 +692,15 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     if (lastDocIdRef.current !== doc.id) {
       flushPendingSave();
       selectedFigureRef.current = null;
+      selectedMediaRef.current = null;
       hoveredFigureRef.current = null;
       setSelectedMeta(null);
+      setSelectedMediaMeta(null);
       setHoveredMeta(null);
       setIsEditingCaption(false);
       setImageError(null);
+      setShowMediaPicker(false);
+      setRecorderModalMode(null);
       setFloatingHighlightPos(null);
       setFloatingHighlightCtx(null);
       setShowFloatingPalette(false);
@@ -585,8 +723,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const cleanCurrent = sanitizeEditorHtml(editorRef.current.innerHTML);
       if (cleanCurrent !== cleanIncoming) {
         selectedFigureRef.current = null;
+        selectedMediaRef.current = null;
         hoveredFigureRef.current = null;
         setSelectedMeta(null);
+        setSelectedMediaMeta(null);
         setHoveredMeta(null);
         setIsEditingCaption(false);
         editorRef.current.innerHTML = cleanIncoming;
@@ -698,11 +838,45 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     [doc.id, pushHistoryCheckpoint, refreshOverlayMetrics]
   );
 
+  const selectMediaBlock = useCallback(
+    (mediaEl: HTMLElement | null) => {
+      const isSameMedia = selectedMediaRef.current === mediaEl;
+      if (selectedMediaRef.current && !isSameMedia) {
+        selectedMediaRef.current.classList.remove('is-selected');
+      }
+      if (mediaEl && selectedFigureRef.current) {
+        selectedFigureRef.current.classList.remove('is-selected');
+        selectedFigureRef.current = null;
+        setSelectedMeta(null);
+      }
+      selectedMediaRef.current = mediaEl;
+      if (mediaEl) {
+        mediaEl.classList.add('is-selected');
+        const meta = readMediaMeta(mediaEl);
+        setSelectedMediaMeta(meta);
+        if (!isSameMedia) {
+          setCaptionDraft(meta?.caption || '');
+        }
+      } else {
+        setSelectedMediaMeta(null);
+        if (!selectedFigureRef.current) {
+          setIsEditingCaption(false);
+        }
+      }
+    },
+    [readMediaMeta]
+  );
+
   const selectFigure = useCallback(
     (figureEl: HTMLElement | null) => {
       const isSameFigure = selectedFigureRef.current === figureEl;
       if (selectedFigureRef.current && !isSameFigure) {
         selectedFigureRef.current.classList.remove('is-selected');
+      }
+      if (figureEl && selectedMediaRef.current) {
+        selectedMediaRef.current.classList.remove('is-selected');
+        selectedMediaRef.current = null;
+        setSelectedMediaMeta(null);
       }
       selectedFigureRef.current = figureEl;
       if (figureEl) {
@@ -714,7 +888,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         }
       } else {
         setSelectedMeta(null);
-        setIsEditingCaption(false);
+        if (!selectedMediaRef.current) {
+          setIsEditingCaption(false);
+        }
       }
     },
     [readFigureMeta]
@@ -739,6 +915,50 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     img.src = fullUrl;
 
     figure.appendChild(img);
+    return figure;
+  };
+
+  // Build <figure class="ink-media-block"> DOM element for Audio / Video recordings
+  const createMediaFigureElement = (att: VaultAttachment): HTMLElement => {
+    const kind = getAttachmentMediaKind(att) === 'video' ? 'video' : 'audio';
+    const durText = formatMediaDuration(att.durationSeconds);
+    const titleText = (
+      att.name || (kind === 'video' ? 'Video Recording' : 'Sound Recording')
+    ).slice(0, 120);
+
+    const figure = document.createElement('figure');
+    figure.className = `ink-media-block ${kind === 'video' ? 'ink-video-block' : 'ink-audio-block'}`;
+    figure.setAttribute('data-media-type', kind);
+    figure.setAttribute('data-att-id', att.id);
+    figure.setAttribute('data-align', 'center');
+    figure.setAttribute('data-pct', kind === 'video' ? '85' : '100');
+    figure.setAttribute('data-duration', durText);
+    figure.setAttribute('data-title', titleText);
+    figure.setAttribute('contenteditable', 'false');
+
+    const header = document.createElement('div');
+    header.className = 'ink-media-header';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'ink-media-title';
+    titleSpan.textContent = titleText;
+    const durSpan = document.createElement('span');
+    durSpan.className = 'ink-media-duration';
+    durSpan.textContent = durText;
+    header.appendChild(titleSpan);
+    header.appendChild(durSpan);
+
+    const player = document.createElement(kind === 'video' ? 'video' : 'audio');
+    player.setAttribute('data-att-id', att.id);
+    player.controls = true;
+    player.preload = 'metadata';
+    if (kind === 'video' && player instanceof HTMLVideoElement) {
+      player.playsInline = true;
+    }
+    const { fullUrl } = getCachedAttachmentUrls(att);
+    player.src = fullUrl;
+
+    figure.appendChild(header);
+    figure.appendChild(player);
     return figure;
   };
 
@@ -979,7 +1199,117 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   };
 
-  // Process File[] -> optimized VaultAttachment[] with progress tracking
+  // Insert one or more audio/video recording blocks cleanly between paragraphs
+  const insertMediaBlocksAtRange = (
+    attsToInsert: VaultAttachment[],
+    explicitRange?: Range | null
+  ) => {
+    const root = editorRef.current;
+    if (!root || attsToInsert.length === 0) return;
+
+    let range = explicitRange || savedRangeRef.current;
+    if (!range || !root.contains(range.commonAncestorContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(root);
+      range.collapse(false);
+    }
+
+    let topBlock: Node | null = range.startContainer;
+    if (topBlock === root) {
+      topBlock = root.childNodes[range.startOffset] || null;
+    } else {
+      while (topBlock && topBlock.parentNode !== root) {
+        topBlock = topBlock.parentNode;
+      }
+    }
+
+    const fragment = document.createDocumentFragment();
+    const insertedBlocks = attsToInsert.map((att) => createMediaFigureElement(att));
+    const lastInsertedMedia = insertedBlocks[insertedBlocks.length - 1] || null;
+    insertedBlocks.forEach((b) => fragment.appendChild(b));
+
+    if (!topBlock || !topBlock.parentNode) {
+      root.appendChild(fragment);
+      const trailingP = document.createElement('p');
+      trailingP.appendChild(document.createElement('br'));
+      root.appendChild(trailingP);
+    } else if (topBlock instanceof HTMLElement && isMediaOrImageBlock(topBlock)) {
+      topBlock.after(fragment);
+      if (lastInsertedMedia && !lastInsertedMedia.nextSibling) {
+        const trailingP = document.createElement('p');
+        trailingP.appendChild(document.createElement('br'));
+        lastInsertedMedia.after(trailingP);
+      }
+    } else if (topBlock.nodeType === Node.TEXT_NODE) {
+      const p = document.createElement('p');
+      topBlock.parentNode.insertBefore(p, topBlock);
+      p.appendChild(topBlock);
+      p.after(fragment);
+    } else if (topBlock instanceof HTMLElement) {
+      const blockText = (topBlock.textContent || '').trim();
+      const hasMediaInside = Boolean(topBlock.querySelector('img, audio, video'));
+      if (!blockText && !hasMediaInside) {
+        const hadNextSibling = Boolean(topBlock.nextSibling);
+        topBlock.replaceWith(fragment);
+        if (!hadNextSibling && lastInsertedMedia) {
+          const trailingP = document.createElement('p');
+          trailingP.appendChild(document.createElement('br'));
+          lastInsertedMedia.after(trailingP);
+        }
+      } else {
+        const tailRange = document.createRange();
+        tailRange.setStart(range.startContainer, range.startOffset);
+        tailRange.setEndAfter(topBlock.lastChild || topBlock);
+        const tailText = tailRange.toString().trim();
+
+        const headRange = document.createRange();
+        headRange.setStartBefore(topBlock.firstChild || topBlock);
+        headRange.setEnd(range.startContainer, range.startOffset);
+        const headText = headRange.toString().trim();
+
+        if (!headText) {
+          topBlock.before(fragment);
+        } else if (!tailText) {
+          topBlock.after(fragment);
+          if (lastInsertedMedia && !lastInsertedMedia.nextSibling) {
+            const trailingP = document.createElement('p');
+            trailingP.appendChild(document.createElement('br'));
+            lastInsertedMedia.after(trailingP);
+          }
+        } else {
+          const extracted = tailRange.extractContents();
+          const afterBlock = document.createElement(
+            topBlock.tagName === 'H1' ||
+              topBlock.tagName === 'H2' ||
+              topBlock.tagName === 'H3' ||
+              topBlock.tagName === 'BLOCKQUOTE'
+              ? 'p'
+              : topBlock.tagName.toLowerCase()
+          );
+          afterBlock.appendChild(extracted);
+          topBlock.after(fragment);
+          if (lastInsertedMedia) {
+            lastInsertedMedia.after(afterBlock);
+          }
+        }
+      }
+    } else {
+      root.appendChild(fragment);
+    }
+
+    hydrateEditorImages();
+    handleEditorInput(true);
+    pushHistoryCheckpoint();
+    if (lastInsertedMedia) {
+      selectMediaBlock(lastInsertedMedia);
+      lastInsertedMedia.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+    }
+  };
+
+  // Process File[] -> optimized image/audio/video VaultAttachment[] with progress tracking
   const processAndInsertFiles = async (
     files: File[],
     options?: {
@@ -990,88 +1320,135 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   ) => {
     setImageError(null);
-    const validFiles: File[] = [];
+    const validImageFiles: File[] = [];
+    const validMediaFiles: File[] = [];
     const rejectedNames: string[] = [];
 
     for (const file of files) {
       if (isSupportedImageFile(file)) {
-        validFiles.push(file);
+        validImageFiles.push(file);
+      } else if (!options?.replaceTarget && isSupportedAudioVideoFile(file)) {
+        validMediaFiles.push(file);
       } else {
         rejectedNames.push(file.name || 'file');
       }
     }
 
-    if (rejectedNames.length > 0 && validFiles.length === 0) {
+    const totalFiles = validImageFiles.length + validMediaFiles.length;
+    if (rejectedNames.length > 0 && totalFiles === 0) {
       setImageError(
-        `Unsupported format (${rejectedNames.join(', ')}). Please use JPG, JPEG, PNG, or WEBP images.`
+        `Unsupported format (${rejectedNames.join(', ')}). Use JPG/PNG/WEBP images or MP3/WAV/M4A/OGG/MP4/MOV/WebM media.`
       );
       return;
     }
 
-    if (validFiles.length === 0) return;
+    if (totalFiles === 0) return;
 
-    const processed: VaultAttachment[] = [];
+    const processedImages: VaultAttachment[] = [];
+    const processedMedia: VaultAttachment[] = [];
     const errors: string[] = [];
+    let completedCount = 0;
 
-    for (let i = 0; i < validFiles.length; i++) {
-      const file = validFiles[i];
+    for (let i = 0; i < validImageFiles.length; i++) {
+      const file = validImageFiles[i];
       try {
         const att = await processImageFile(file, doc.id, (pct) => {
-          const overall = Math.round(((i + pct / 100) / validFiles.length) * 100);
+          const overall = Math.round(((completedCount + pct / 100) / totalFiles) * 100);
           setUploadStatus({
             label:
-              validFiles.length > 1
-                ? `Optimizing image ${i + 1} of ${validFiles.length}...`
+              totalFiles > 1
+                ? `Optimizing image ${i + 1} of ${validImageFiles.length}...`
                 : `Optimizing ${file.name || 'image'}...`,
             progress: overall,
           });
         });
-        processed.push(att);
+        processedImages.push(att);
       } catch (err) {
         errors.push(err instanceof Error ? err.message : `Failed to process "${file.name}".`);
       }
+      completedCount += 1;
+    }
+
+    for (let i = 0; i < validMediaFiles.length; i++) {
+      const file = validMediaFiles[i];
+      try {
+        const att = await processAudioVideoFile(file, doc.id, (pct) => {
+          const overall = Math.round(((completedCount + pct / 100) / totalFiles) * 100);
+          setUploadStatus({
+            label:
+              totalFiles > 1
+                ? `Preparing recording ${i + 1} of ${validMediaFiles.length}...`
+                : `Preparing ${file.name || 'recording'}...`,
+            progress: overall,
+          });
+        });
+        processedMedia.push(att);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Failed to process "${file.name}".`);
+      }
+      completedCount += 1;
     }
 
     setUploadStatus(null);
 
+    const allProcessed = [...processedImages, ...processedMedia];
     if (errors.length > 0) {
       setImageError(errors[0]);
     } else if (rejectedNames.length > 0) {
       setImageError(
-        `Skipped unsupported file(s): ${rejectedNames.join(', ')}. Inserted supported images.`
+        `Skipped unsupported file(s): ${rejectedNames.join(', ')}. Inserted supported files.`
       );
     }
 
-    if (processed.length === 0) return;
+    if (allProcessed.length === 0) return;
 
-    await onAddAttachments(processed);
+    await onAddAttachments(allProcessed);
 
-    if (options?.replaceTarget && options.replaceTarget.isConnected) {
-      const nextAtt = processed[0];
-      const fig = options.replaceTarget;
-      fig.setAttribute('data-att-id', nextAtt.id);
-      fig.classList.remove('is-missing');
-      const img = fig.querySelector<HTMLImageElement>('img');
-      if (img) {
-        img.setAttribute('data-att-id', nextAtt.id);
-        img.setAttribute('alt', nextAtt.name);
-        img.src = getCachedAttachmentUrls(nextAtt).fullUrl;
+    if (processedImages.length > 0) {
+      if (options?.replaceTarget && options.replaceTarget.isConnected) {
+        const nextAtt = processedImages[0];
+        const fig = options.replaceTarget;
+        fig.setAttribute('data-att-id', nextAtt.id);
+        fig.classList.remove('is-missing');
+        const img = fig.querySelector<HTMLImageElement>('img');
+        if (img) {
+          img.setAttribute('data-att-id', nextAtt.id);
+          img.setAttribute('alt', nextAtt.name);
+          img.src = getCachedAttachmentUrls(nextAtt).fullUrl;
+        }
+        hydrateEditorImages();
+        handleEditorInput();
+        selectFigure(fig);
+      } else if (options?.besideTarget && options.besideTarget.isConnected) {
+        insertImagesBesideFigure(
+          options.besideTarget,
+          processedImages,
+          options.besidePosition || 'after'
+        );
+      } else {
+        insertImageBlocksAtRange(processedImages, options?.dropRange);
       }
-      hydrateEditorImages();
-      handleEditorInput();
-      selectFigure(fig);
-    } else if (options?.besideTarget && options.besideTarget.isConnected) {
-      insertImagesBesideFigure(
-        options.besideTarget,
-        processed,
-        options.besidePosition || 'after'
-      );
-    } else {
-      insertImageBlocksAtRange(processed, options?.dropRange);
+    }
+
+    if (processedMedia.length > 0) {
+      insertMediaBlocksAtRange(processedMedia, options?.dropRange);
     }
   };
 
   const handleReuseVaultAttachment = async (att: VaultAttachment) => {
+    const kind = getAttachmentMediaKind(att);
+    if (kind !== 'image') {
+      setShowMediaPicker(false);
+      setImageError(null);
+      if (!att.noteIds.includes(doc.id)) {
+        await onUpdateAttachment(att.id, {
+          noteIds: [...att.noteIds, doc.id],
+        });
+      }
+      insertMediaBlocksAtRange([att]);
+      return;
+    }
+
     if (isVaultMultiSelect) {
       setSelectedVaultAttIds((prev) =>
         prev.includes(att.id) ? prev.filter((id) => id !== att.id) : [...prev, att.id]
@@ -1203,7 +1580,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     e.preventDefault();
     const target = e.target as HTMLElement | null;
     const dropFig = target?.closest('figure.ink-image-block') as HTMLElement | null;
-    if (dropFig && editorRef.current?.contains(dropFig)) {
+    const hasOnlyImages = files.every((f) => isSupportedImageFile(f));
+    if (dropFig && hasOnlyImages && editorRef.current?.contains(dropFig)) {
       const rect = dropFig.getBoundingClientRect();
       const besidePosition = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
       void processAndInsertFiles(files, { besideTarget: dropFig, besidePosition });
@@ -1219,7 +1597,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     if (!root || !container || isPointerSelectingRef.current) {
       return;
     }
-    if (selectedFigureRef.current && selectedFigureRef.current.isConnected) {
+    if (
+      (selectedFigureRef.current && selectedFigureRef.current.isConnected) ||
+      (selectedMediaRef.current && selectedMediaRef.current.isConnected)
+    ) {
       setFloatingHighlightPos(null);
       setFloatingHighlightCtx(null);
       setShowFloatingPalette(false);
@@ -1307,6 +1688,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       ) {
         setShowToolbarHighlightPicker(false);
         setShowFloatingPalette(false);
+      }
+      if (!target?.closest('[data-media-picker="true"]')) {
+        setShowMediaPicker(false);
       }
     };
     window.addEventListener('pointerup', onGlobalPointerUp);
@@ -1651,6 +2035,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const target = e.target as HTMLElement;
     const root = editorRef.current;
 
+    const mediaFig = target.closest('figure.ink-media-block') as HTMLElement | null;
+    if (mediaFig && root?.contains(mediaFig)) {
+      if (target.closest('figcaption.ink-image-caption')) {
+        e.preventDefault();
+        selectMediaBlock(mediaFig);
+        setIsEditingCaption(true);
+        return;
+      }
+      // Do not preventDefault on native <audio>/<video> controls so play/pause/seek work smoothly
+      selectMediaBlock(mediaFig);
+      return;
+    }
+
     const figureEl = target.closest('figure.ink-image-block') as HTMLElement | null;
     if (figureEl && root?.contains(figureEl)) {
       e.preventDefault();
@@ -1668,9 +2065,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       return;
     }
 
-    // Clicking outside image blocks deselects active image
+    // Clicking outside image or media blocks deselects active block
     if (selectedFigureRef.current) {
       selectFigure(null);
+    }
+    if (selectedMediaRef.current) {
+      selectMediaBlock(null);
     }
 
     if (target.classList.contains('wiki-link-token')) {
@@ -1797,6 +2197,56 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       setShowFloatingPalette(false);
     }
 
+    const selectedMedia =
+      selectedMediaRef.current && selectedMediaRef.current.isConnected
+        ? selectedMediaRef.current
+        : null;
+
+    if (selectedMedia) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        selectMediaBlock(null);
+        const nextBlock = ensureTextBlockAfterFigure(selectedMedia);
+        placeCaretInBlock(nextBlock, !(nextBlock.textContent || '').trim());
+        handleEditorInput();
+        return;
+      }
+      if (e.key === 'Escape' || e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        selectMediaBlock(null);
+        const nextBlock = ensureTextBlockAfterFigure(selectedMedia);
+        placeCaretInBlock(nextBlock, false);
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectMediaBlock(null);
+        const prevEl = selectedMedia.previousElementSibling as HTMLElement | null;
+        if (prevEl && !isMediaOrImageBlock(prevEl)) {
+          placeCaretInBlock(prevEl, true);
+        } else {
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          selectedMedia.before(p);
+          placeCaretInBlock(p, false);
+          handleEditorInput();
+        }
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        const fallbackNext = selectedMedia.nextElementSibling as HTMLElement | null;
+        const fallbackPrev = selectedMedia.previousElementSibling as HTMLElement | null;
+        handleRemoveActiveMedia();
+        if (fallbackNext && fallbackNext.isConnected && !isMediaOrImageBlock(fallbackNext)) {
+          placeCaretInBlock(fallbackNext, false);
+        } else if (fallbackPrev && fallbackPrev.isConnected && !isMediaOrImageBlock(fallbackPrev)) {
+          placeCaretInBlock(fallbackPrev, true);
+        }
+        return;
+      }
+    }
+
     const selectedFig =
       selectedFigureRef.current && selectedFigureRef.current.isConnected
         ? selectedFigureRef.current
@@ -1833,7 +2283,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         e.preventDefault();
         selectFigure(null);
         const prevEl = selectedAnchorBlock.previousElementSibling as HTMLElement | null;
-        if (prevEl && !isImageBlockOrRow(prevEl)) {
+        if (prevEl && !isMediaOrImageBlock(prevEl)) {
           placeCaretInBlock(prevEl, true);
         } else {
           const p = document.createElement('p');
@@ -1849,16 +2299,16 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         const fallbackNext = selectedAnchorBlock.nextElementSibling as HTMLElement | null;
         const fallbackPrev = selectedAnchorBlock.previousElementSibling as HTMLElement | null;
         handleRemoveActiveImage();
-        if (fallbackNext && fallbackNext.isConnected && !isImageBlockOrRow(fallbackNext)) {
+        if (fallbackNext && fallbackNext.isConnected && !isMediaOrImageBlock(fallbackNext)) {
           placeCaretInBlock(fallbackNext, false);
-        } else if (fallbackPrev && fallbackPrev.isConnected && !isImageBlockOrRow(fallbackPrev)) {
+        } else if (fallbackPrev && fallbackPrev.isConnected && !isMediaOrImageBlock(fallbackPrev)) {
           placeCaretInBlock(fallbackPrev, true);
         }
         return;
       }
     }
 
-    // Prevent Backspace at the very start of a paragraph from silently destroying an image or row right before it
+    // Prevent Backspace at the very start of a paragraph from silently destroying an image, row, or recording right before it
     if (e.key === 'Backspace') {
       const sel = window.getSelection();
       if (sel && sel.isCollapsed && sel.rangeCount > 0) {
@@ -1876,6 +2326,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             if (prevSib && prevSib.classList.contains('ink-image-block')) {
               e.preventDefault();
               selectFigure(prevSib);
+            } else if (prevSib && prevSib.classList.contains('ink-media-block')) {
+              e.preventDefault();
+              selectMediaBlock(prevSib);
             } else if (prevSib && prevSib.classList.contains('ink-image-row')) {
               const firstChildFig = prevSib.querySelector<HTMLElement>('figure.ink-image-block');
               if (firstChildFig) {
@@ -2374,6 +2827,25 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   };
 
   const handleSaveCaption = (value: string) => {
+    const mediaFig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (mediaFig) {
+      const trimmed = value.trim().slice(0, 500);
+      let capEl = mediaFig.querySelector('figcaption.ink-image-caption');
+      if (trimmed) {
+        if (!capEl) {
+          capEl = document.createElement('figcaption');
+          capEl.className = 'ink-image-caption';
+          mediaFig.appendChild(capEl);
+        }
+        capEl.textContent = trimmed;
+      } else if (capEl) {
+        capEl.remove();
+      }
+      handleEditorInput();
+      setSelectedMediaMeta(readMediaMeta(mediaFig));
+      return;
+    }
+
     const fig = selectedFigureRef.current || activeFigureEl;
     if (!fig) return;
     if (selectedFigureRef.current !== fig) {
@@ -2397,6 +2869,79 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
     handleEditorInput();
     setSelectedMeta(readFigureMeta(fig));
+  };
+
+  const handleSetMediaSize = (pct: number) => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    const clamped = Math.max(40, Math.min(100, Math.round(pct)));
+    fig.setAttribute('data-pct', String(clamped));
+    hydrateEditorImages();
+    handleEditorInput();
+    setSelectedMediaMeta(readMediaMeta(fig));
+  };
+
+  const handleSetMediaAlign = (align: 'left' | 'center' | 'right') => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    fig.setAttribute('data-align', align);
+    hydrateEditorImages();
+    handleEditorInput();
+    setSelectedMediaMeta(readMediaMeta(fig));
+  };
+
+  const handleMoveMediaUpDown = (direction: -1 | 1) => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    if (direction === -1) {
+      const prev = fig.previousElementSibling;
+      if (!prev) return;
+      prev.before(fig);
+    } else {
+      const next = fig.nextElementSibling;
+      if (!next) return;
+      next.after(fig);
+    }
+    hydrateEditorImages();
+    handleEditorInput();
+    selectMediaBlock(fig);
+    fig.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+
+  const handleDownloadActiveMedia = () => {
+    if (!selectedMediaMeta) return;
+    const att = attachmentMap.get(selectedMediaMeta.attId);
+    if (!att) return;
+    const extMap: Record<string, string> = {
+      'audio/webm': 'webm',
+      'audio/mp4': 'm4a',
+      'audio/mpeg': 'mp3',
+      'audio/ogg': 'ogg',
+      'audio/wav': 'wav',
+      'video/webm': 'webm',
+      'video/mp4': 'mp4',
+      'video/quicktime': 'mov',
+    };
+    const ext = extMap[att.mimeType] || 'webm';
+    const baseName = (att.name || 'recording').replace(/[^a-z0-9\-_.\s]/gi, '_');
+    const fileName = baseName.toLowerCase().endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
+    const a = document.createElement('a');
+    a.href = att.dataUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleRemoveActiveMedia = () => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    pushHistoryCheckpoint();
+    selectMediaBlock(null);
+    fig.remove();
+    hydrateEditorImages();
+    handleEditorInput(true);
+    pushHistoryCheckpoint();
   };
 
   const handleRemoveActiveImage = () => {
@@ -2648,6 +3193,21 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             } else {
               void processAndInsertFiles(files);
             }
+          }
+        }}
+      />
+      <input
+        ref={mediaFileInputRef}
+        type="file"
+        accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.webm,.mp4,.mov,.m4v"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          setShowMediaPicker(false);
+          if (files.length > 0) {
+            void processAndInsertFiles(files);
           }
         }}
       />
@@ -2959,6 +3519,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             }}
             onClick={() => {
               setShowImagePicker(false);
+              setShowMediaPicker(false);
               setShowWikiPicker(false);
               setShowFloatingPalette(false);
               setShowToolbarHighlightPicker((prev) => !prev);
@@ -3086,6 +3647,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             }}
             onClick={() => {
               setShowWikiPicker(false);
+              setShowMediaPicker(false);
               besideTargetFigureRef.current = null;
               setIsAddingBesideMode(false);
               setShowImagePicker((prev) => !prev);
@@ -3231,12 +3793,147 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           )}
         </div>
 
+        {/* Sound & Video Recording / Upload */}
+        <div className="relative" data-media-picker="true">
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              saveSelectionRange();
+            }}
+            onClick={() => {
+              setShowImagePicker(false);
+              setShowWikiPicker(false);
+              setShowToolbarHighlightPicker(false);
+              setShowMediaPicker((prev) => !prev);
+            }}
+            title="Record sound/video or upload audio & video files"
+            className={`px-2 py-1 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+              showMediaPicker
+                ? 'text-[var(--accent-text)] bg-[var(--bg-elevated)] font-medium'
+                : 'text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)]'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5" />
+            <span>Media</span>
+          </button>
+
+          {showMediaPicker && (
+            <div className="absolute left-0 mt-1.5 w-72 sm:w-80 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl shadow-2xl p-3 z-40 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-heading)] flex items-center gap-1.5">
+                  <Film className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Sound & Video Recording</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowMediaPicker(false)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label="Close media picker"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMediaPicker(false);
+                    setRecorderModalMode('audio');
+                  }}
+                  className="py-2.5 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>Record Sound</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMediaPicker(false);
+                    setRecorderModalMode('video');
+                  }}
+                  className="py-2.5 px-2.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-[var(--text-heading)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <VideoIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Record Video</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => mediaFileInputRef.current?.click()}
+                className="w-full py-2 px-3 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)] font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>Upload Audio or Video File</span>
+              </button>
+
+              <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Supports MP3, WAV, M4A, OGG, WebM, MP4, MOV (up to 25 MB), or drag & drop straight into your note.
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  Reuse Recordings ({reusableVaultMedia.length})
+                </div>
+                {reusableVaultMedia.length === 0 ? (
+                  <div className="py-3.5 px-3 rounded-lg bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-center text-[11px] text-[var(--text-muted)]">
+                    No sound or video recordings yet.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {reusableVaultMedia.map((att) => {
+                      const isVid = getAttachmentMediaKind(att) === 'video';
+                      const { thumbUrl } = getCachedAttachmentUrls(att);
+                      return (
+                        <button
+                          key={att.id}
+                          type="button"
+                          onClick={() => void handleReuseVaultAttachment(att)}
+                          title={`Insert "${att.name}"`}
+                          className="w-full flex items-center gap-2.5 p-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] text-left transition-colors cursor-pointer"
+                        >
+                          {isVid && thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={att.name}
+                              className="w-10 h-8 rounded object-cover shrink-0 bg-black"
+                            />
+                          ) : (
+                            <div className="w-10 h-8 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                              <Music className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                              {att.name}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] font-mono-tabular">
+                              {isVid ? 'Video' : 'Sound'}
+                              {att.durationSeconds !== undefined
+                                ? ` · ${formatMediaDuration(att.durationSeconds)}`
+                                : ''}
+                              {` · ${formatFileSizeShort(att.sizeBytes)}`}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Wiki Link Insertion */}
         <div className="relative">
           <button
             type="button"
             onClick={() => {
               setShowImagePicker(false);
+              setShowMediaPicker(false);
               setShowWikiPicker(!showWikiPicker);
             }}
             className="px-2 py-1 rounded text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover-subtle)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -3407,7 +4104,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           {isDraggingOver && (
             <div className="no-print sticky top-2 z-30 mx-auto w-fit px-4 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-semibold shadow-lg pointer-events-none flex items-center gap-2">
               <ImagePlus className="w-3.5 h-3.5" />
-              <span>Drop image(s) to insert at cursor position</span>
+              <span>Drop image, audio, or video file(s) to insert</span>
             </div>
           )}
 
@@ -4195,21 +4892,168 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             );
           })()}
 
-          {/* Independent Inline Caption Editor Bar */}
-          {selectedMeta && isEditingCaption && (() => {
+          {/* Contextual Audio / Video Block Toolbar */}
+          {selectedMediaMeta && selectedMediaRef.current?.isConnected && (() => {
+            const containerWidth = canvasContainerRef.current?.clientWidth || 720;
+            const toolbarLeft = Math.max(
+              0,
+              Math.min(containerWidth - Math.min(containerWidth, 440), selectedMediaMeta.rect.left)
+            );
+            const placeBelow = selectedMediaMeta.rect.top < 84;
+            const hideForTopCaption = isEditingCaption && placeBelow;
+            if (hideForTopCaption) return null;
+
+            return (
+              <div
+                data-image-toolbar="true"
+                style={{
+                  top: placeBelow
+                    ? `${selectedMediaMeta.rect.bottom + 8}px`
+                    : `${selectedMediaMeta.rect.top - 8}px`,
+                  left: `${toolbarLeft}px`,
+                  transform: placeBelow ? 'none' : 'translateY(-100%)',
+                  maxWidth: `${containerWidth}px`,
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className="no-print absolute z-30 flex items-center gap-1 flex-wrap px-2 py-1.5 rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px]"
+              >
+                <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium inline-flex items-center gap-1">
+                  {selectedMediaMeta.mediaType === 'video' ? (
+                    <VideoIcon className="w-3 h-3" />
+                  ) : (
+                    <Mic className="w-3 h-3" />
+                  )}
+                  <span className="font-mono-tabular">{selectedMediaMeta.durationText}</span>
+                </span>
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                {([50, 75, 100] as const).map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => handleSetMediaSize(pct)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                      Math.abs(selectedMediaMeta.pct - pct) <= 4
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                <button
+                  type="button"
+                  onClick={() => handleSetMediaAlign('left')}
+                  title="Align Left"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    selectedMediaMeta.align === 'left'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetMediaAlign('center')}
+                  title="Align Center"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    selectedMediaMeta.align === 'center'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignCenter className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetMediaAlign('right')}
+                  title="Align Right"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    selectedMediaMeta.align === 'right'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AlignRight className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                <button
+                  type="button"
+                  onClick={() => handleMoveMediaUpDown(-1)}
+                  title="Move up above previous paragraph"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMoveMediaUpDown(1)}
+                  title="Move down below next paragraph"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="w-px h-4 bg-[var(--border-strong)] mx-0.5" />
+
+                <button
+                  type="button"
+                  onClick={() => setIsEditingCaption((prev) => !prev)}
+                  title="Add / Edit Note Caption"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    isEditingCaption || selectedMediaMeta.caption
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <MessageSquareText className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadActiveMedia}
+                  title="Download Recording"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRemoveActiveMedia}
+                  title="Remove Recording"
+                  className="p-1 rounded text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* Independent Inline Caption Editor Bar (Shared for Image & Audio/Video Blocks) */}
+          {(selectedMeta || selectedMediaMeta) && isEditingCaption && (() => {
+            const activeCaptionMeta = selectedMeta || selectedMediaMeta;
+            if (!activeCaptionMeta) return null;
             const containerWidth = canvasContainerRef.current?.clientWidth || 720;
             const barWidth = Math.min(
               containerWidth,
-              Math.max(260, selectedMeta.rect.width)
+              Math.max(260, activeCaptionMeta.rect.width)
             );
             const barLeft = Math.max(
               0,
-              Math.min(containerWidth - barWidth, selectedMeta.rect.left)
+              Math.min(containerWidth - barWidth, activeCaptionMeta.rect.left)
             );
             return (
               <div
                 style={{
-                  top: `${selectedMeta.rect.bottom + 8}px`,
+                  top: `${activeCaptionMeta.rect.bottom + 8}px`,
                   left: `${barLeft}px`,
                   width: `${barWidth}px`,
                 }}
@@ -4220,7 +5064,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   autoFocus
                   value={captionDraft}
                   maxLength={500}
-                  placeholder="Write optional image caption..."
+                  placeholder={
+                    selectedMediaMeta
+                      ? 'Write optional note or transcript...'
+                      : 'Write optional image caption...'
+                  }
                   onCompositionStart={() => {
                     isComposingCaptionRef.current = true;
                   }}
@@ -4342,6 +5190,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         images={viewerImages}
         initialIndex={viewerInitialIndex}
         onClose={() => setIsViewerOpen(false)}
+      />
+
+      {/* Live Sound & Video Studio Recorder Modal */}
+      <MediaRecorderModal
+        isOpen={recorderModalMode !== null}
+        initialMode={recorderModalMode || 'audio'}
+        noteId={doc.id}
+        onClose={() => setRecorderModalMode(null)}
+        onRecorded={async (att) => {
+          await onAddAttachments([att]);
+          insertMediaBlocksAtRange([att]);
+          setRecorderModalMode(null);
+        }}
       />
     </div>
   );

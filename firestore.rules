@@ -394,7 +394,19 @@ service cloud.firestore {
         data.name is string &&
         data.name.size() >= 1 &&
         data.name.size() <= 260 &&
-        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.mimeType in [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'audio/webm',
+          'audio/mp4',
+          'audio/mpeg',
+          'audio/ogg',
+          'audio/wav',
+          'video/webm',
+          'video/mp4',
+          'video/quicktime'
+        ] &&
         data.width is number &&
         data.width >= 1 &&
         data.width <= 20000 &&

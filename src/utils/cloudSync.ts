@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import type {
+  AttachmentMimeType,
   CloudUserProfile,
   CollectionType,
   ConflictRecord,
@@ -31,6 +32,7 @@ import type {
   VaultDocument,
   WritingStats,
 } from '../types/vault';
+import { isCloudSyncableAttachment } from './mediaProcessor';
 
 const DEVICE_SESSION_KEY = 'pratiks_pen_device_session_id';
 const THEME_STORAGE_KEY = 'pratiks_pen_theme';
@@ -496,9 +498,23 @@ function mapSessionSnapshot(id: string, data: Record<string, unknown>): DeviceSe
   };
 }
 
+const VALID_ATTACHMENT_MIMES = new Set<AttachmentMimeType>([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/wav',
+  'video/webm',
+  'video/mp4',
+  'video/quicktime',
+]);
+
 function sanitizeAttachmentMime(raw: unknown): VaultAttachment['mimeType'] {
-  if (raw === 'image/png' || raw === 'image/webp' || raw === 'image/jpeg') {
-    return raw;
+  if (typeof raw === 'string' && VALID_ATTACHMENT_MIMES.has(raw as AttachmentMimeType)) {
+    return raw as AttachmentMimeType;
   }
   return 'image/jpeg';
 }
@@ -1027,13 +1043,17 @@ async function upsertVaultDoc(
 }
 
 async function upsertAttachmentDoc(uid: string, att: VaultAttachment) {
+  // Large audio/video recordings exceed Firestore's 1MB document limit; keep them safely in local IndexedDB + ZIP backups
+  if (!att.dataUrl || !att.thumbnailDataUrl || !isCloudSyncableAttachment(att)) {
+    return;
+  }
+
   const attId = sanitizeId(att.id, 'att');
   const attPath = `users/${uid}/attachments/${attId}`;
   const ref = doc(db, 'users', uid, 'attachments', attId);
 
-  const safeDataUrl = String(att.dataUrl || '').slice(0, 650000);
-  const safeThumbUrl = String(att.thumbnailDataUrl || att.dataUrl || '').slice(0, 120000);
-  if (!safeDataUrl || !safeThumbUrl) return;
+  const safeDataUrl = String(att.dataUrl);
+  const safeThumbUrl = String(att.thumbnailDataUrl || att.dataUrl);
 
   const commonFields = {
     name: String(att.name || 'Reference image').slice(0, 260) || 'Reference image',

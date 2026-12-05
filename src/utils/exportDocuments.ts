@@ -87,6 +87,19 @@ export function exportDocumentAsHtml(
         img.setAttribute('src', att.dataUrl);
       }
     });
+    parsed.querySelectorAll<HTMLElement>('figure.ink-media-block').forEach((fig) => {
+      const pct = Number(fig.getAttribute('data-pct'));
+      if (Number.isFinite(pct) && pct >= 25 && pct <= 100) {
+        fig.style.width = `${Math.round(pct)}%`;
+        fig.style.maxWidth = `${Math.round(pct)}%`;
+      }
+      const media = fig.querySelector<HTMLMediaElement>('audio[data-att-id], video[data-att-id]');
+      const aid = media?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
+      const att = aid ? map.get(aid) : undefined;
+      if (media && att) {
+        media.setAttribute('src', att.dataUrl);
+      }
+    });
     hydrated = parsed.body.innerHTML;
   }
 
@@ -137,6 +150,12 @@ export function exportDocumentAsHtml(
   figure.ink-image-block img { display: block; width: 100%; height: auto; }
   figure.ink-image-block[data-fit='crop'] img { aspect-ratio: 16 / 10; object-fit: cover; }
   figcaption.ink-image-caption { padding: 0.55rem 0.85rem; font-size: 0.8rem; color: #4A5D53; text-align: center; border-top: 1px solid rgba(24,36,30,0.08); }
+  figure.ink-media-block { display: block; border-radius: 14px; border: 1px solid rgba(24,36,30,0.12); overflow: hidden; margin: 1.25rem auto; width: 100%; max-width: 100%; background: #ffffff; }
+  figure.ink-media-block .ink-media-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0.55rem 0.9rem; background: #E8EFEA; border-bottom: 1px solid rgba(24,36,30,0.08); font-size: 0.82rem; }
+  figure.ink-media-block .ink-media-title { font-weight: 600; color: #111D17; }
+  figure.ink-media-block .ink-media-duration { font-size: 0.75rem; color: #235C42; background: rgba(45,106,79,0.12); padding: 2px 7px; border-radius: 6px; }
+  figure.ink-media-block audio { display: block; width: 100%; padding: 6px 10px; }
+  figure.ink-media-block video { display: block; width: 100%; max-height: 480px; background: #0b100e; }
   @media screen and (max-width: 599px) {
     main { padding: 1.25rem; }
     figure.ink-image-block[data-align='left'], figure.ink-image-block[data-align='right'], figure.ink-image-block[data-align='center'],

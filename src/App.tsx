@@ -94,6 +94,7 @@ import {
   unlockVaultWithCredential,
   updatePinWithDek,
 } from './utils/storageManager';
+import { isCloudSyncableAttachment } from './utils/mediaProcessor';
 import { getTodayKey } from './utils/textMetrics';
 
 function hasUserLocalContent(data: VaultData | null): boolean {
@@ -658,11 +659,12 @@ export default function App() {
         }
 
         // If local device had unsynced items not yet in cloud, push them immediately
+        const syncableExtraAttachments = extraAttachments.filter(isCloudSyncableAttachment);
         if (
           extraFolders.length ||
           extraStories.length ||
           extraDocs.length ||
-          extraAttachments.length
+          syncableExtraAttachments.length
         ) {
           const nextQueue = loadOfflineQueue(user.uid);
           extraFolders.forEach((f) => {
@@ -676,7 +678,7 @@ export default function App() {
               nextQueue.dirtyDocBaseTimes[d.id] = d.updatedAt;
             }
           });
-          extraAttachments.forEach((a) => {
+          syncableExtraAttachments.forEach((a) => {
             if (!nextQueue.dirtyAttachmentIds.includes(a.id)) {
               nextQueue.dirtyAttachmentIds.push(a.id);
             }
@@ -1045,12 +1047,15 @@ export default function App() {
           (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
         );
       });
-      enqueueQueueUpdate((q) => {
-        newAttachments.forEach((a) => {
-          if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
-          q.deletedAttachmentIds = q.deletedAttachmentIds.filter((id) => id !== a.id);
-        });
-      }, 450);
+      const syncable = newAttachments.filter(isCloudSyncableAttachment);
+      if (syncable.length > 0) {
+        enqueueQueueUpdate((q) => {
+          syncable.forEach((a) => {
+            if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
+            q.deletedAttachmentIds = q.deletedAttachmentIds.filter((id) => id !== a.id);
+          });
+        }, 450);
+      }
     },
     [commitAttachments, enqueueQueueUpdate]
   );
@@ -1069,9 +1074,11 @@ export default function App() {
       if (updatedTarget) {
         const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
         await saveAttachmentToStore(updatedTarget, dekRef.current, encEnabled);
-        enqueueQueueUpdate((q) => {
-          if (!q.dirtyAttachmentIds.includes(attId)) q.dirtyAttachmentIds.push(attId);
-        }, 450);
+        if (isCloudSyncableAttachment(updatedTarget)) {
+          enqueueQueueUpdate((q) => {
+            if (!q.dirtyAttachmentIds.includes(attId)) q.dirtyAttachmentIds.push(attId);
+          }, 450);
+        }
       }
     },
     [commitAttachments, enqueueQueueUpdate]
@@ -1925,11 +1932,12 @@ export default function App() {
                     prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
                   );
 
+                  const syncableExtraAtts = extraAttachments.filter(isCloudSyncableAttachment);
                   if (
                     extraFolders.length ||
                     extraStories.length ||
                     extraDocs.length ||
-                    extraAttachments.length
+                    syncableExtraAtts.length
                   ) {
                     const nextQ = loadOfflineQueue(firebaseUser.uid);
                     extraFolders.forEach((f) => {
@@ -1943,7 +1951,7 @@ export default function App() {
                         nextQ.dirtyDocBaseTimes[d.id] = d.updatedAt;
                       }
                     });
-                    extraAttachments.forEach((a) => {
+                    syncableExtraAtts.forEach((a) => {
                       if (!nextQ.dirtyAttachmentIds.includes(a.id)) {
                         nextQ.dirtyAttachmentIds.push(a.id);
                       }

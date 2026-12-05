@@ -51,6 +51,13 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ doc, attachments = [] })
         }
       }
     });
+    parsed.querySelectorAll<HTMLElement>('figure.ink-media-block').forEach((fig) => {
+      const mediaType = fig.getAttribute('data-media-type') === 'video' ? 'Video Recording' : 'Sound Recording';
+      const titleEl = fig.querySelector('.ink-media-title');
+      if (titleEl && titleEl.textContent) {
+        titleEl.textContent = `${mediaType}: ${titleEl.textContent}`;
+      }
+    });
     return parsed.body.innerHTML;
   }, [doc, attachments]);
 

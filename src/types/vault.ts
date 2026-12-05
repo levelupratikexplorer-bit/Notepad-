@@ -76,13 +76,29 @@ export type ImageDisplaySize =
 export type ImageFitMode = 'fit' | 'crop';
 export type ImageAlignMode = 'left' | 'center' | 'right';
 
+export type AttachmentMimeType =
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/webp'
+  | 'audio/webm'
+  | 'audio/mp4'
+  | 'audio/mpeg'
+  | 'audio/ogg'
+  | 'audio/wav'
+  | 'video/webm'
+  | 'video/mp4'
+  | 'video/quicktime';
+
+export type AttachmentMediaKind = 'image' | 'audio' | 'video';
+
 export interface VaultAttachment {
   id: string;
   name: string;
-  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  mimeType: AttachmentMimeType;
   width: number;
   height: number;
   sizeBytes: number;
+  durationSeconds?: number;
   dataUrl: string;
   thumbnailDataUrl: string;
   noteIds: string[];

@@ -25,19 +25,38 @@ export function htmlToPlainText(
   const includeImages = options?.includeImagePlaceholders !== false;
   let normalized = html;
   if (!includeImages) {
-    normalized = normalized.replace(
-      /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>[\s\S]*?<\/figure>/gi,
-      '\n'
-    );
+    normalized = normalized
+      .replace(
+        /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>[\s\S]*?<\/figure>/gi,
+        '\n'
+      )
+      .replace(
+        /<figure\b[^>]*class=["'][^"']*ink-media-block[^"']*["'][^>]*>[\s\S]*?<\/figure>/gi,
+        '\n'
+      );
   } else {
-    normalized = normalized.replace(
-      /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>([\s\S]*?)<\/figure>/gi,
-      (_full, inner: string) => {
-        const capMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
-        const capText = capMatch ? capMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-        return capText ? `\n[Image: ${capText}]\n` : '\n[Image]\n';
-      }
-    );
+    normalized = normalized
+      .replace(
+        /<figure\b[^>]*class=["'][^"']*ink-image-block[^"']*["'][^>]*>([\s\S]*?)<\/figure>/gi,
+        (_full, inner: string) => {
+          const capMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+          const capText = capMatch ? capMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+          return capText ? `\n[Image: ${capText}]\n` : '\n[Image]\n';
+        }
+      )
+      .replace(
+        /<figure\b[^>]*class=["'][^"']*ink-media-block[^"']*["'][^>]*>([\s\S]*?)<\/figure>/gi,
+        (full, inner: string) => {
+          const isVideo = /data-media-type=["']video["']|ink-video-block/i.test(full);
+          const label = isVideo ? 'Video' : 'Audio';
+          const titleMatch = inner.match(
+            /<span\b[^>]*class=["'][^"']*ink-media-title[^"']*["'][^>]*>([\s\S]*?)<\/span>/i
+          );
+          const capMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+          const titleText = (capMatch?.[1] || titleMatch?.[1] || '').replace(/<[^>]+>/g, '').trim();
+          return titleText ? `\n[${label}: ${titleText}]\n` : `\n[${label}]\n`;
+        }
+      );
   }
   const withBreaks = normalized
     .replace(/<\/(p|div|h1|h2|h3|li|blockquote|figure|figcaption)>/gi, '\n')
@@ -159,6 +178,8 @@ export function sanitizeEditorHtml(html: string): string {
     'DIV',
     'FIGURE',
     'IMG',
+    'AUDIO',
+    'VIDEO',
     'FIGCAPTION',
   ]);
 
@@ -201,6 +222,49 @@ export function sanitizeEditorHtml(html: string): string {
             el.remove();
             continue;
           }
+
+          const rawMediaType = el.getAttribute('data-media-type');
+          const isMediaBlock =
+            el.classList.contains('ink-media-block') ||
+            rawMediaType === 'audio' ||
+            rawMediaType === 'video';
+
+          if (isMediaBlock) {
+            const mediaType =
+              rawMediaType === 'video' || el.classList.contains('ink-video-block')
+                ? 'video'
+                : 'audio';
+            const rawAlign = el.getAttribute('data-align') || 'center';
+            const align = validAligns.has(rawAlign) ? rawAlign : 'center';
+            const rawPct = Number(el.getAttribute('data-pct'));
+            const pctVal =
+              Number.isFinite(rawPct) && rawPct >= 25 && rawPct <= 100
+                ? String(Math.round(rawPct))
+                : '';
+            const rawDurAttr = (el.getAttribute('data-duration') || '').trim();
+            const rawDurNum = Number(rawDurAttr);
+            const durVal = /^\d{1,3}(:\d{2}){1,2}$/.test(rawDurAttr)
+              ? rawDurAttr
+              : rawDurAttr !== '' && Number.isFinite(rawDurNum) && rawDurNum >= 0 && rawDurNum <= 86400
+                ? String(Math.round(rawDurNum))
+                : '';
+            const titleAttr = (el.getAttribute('data-title') || '').slice(0, 240);
+
+            for (const attr of Array.from(el.attributes)) {
+              el.removeAttribute(attr.name);
+            }
+            el.setAttribute('class', `ink-media-block ink-${mediaType}-block`);
+            el.setAttribute('data-media-type', mediaType);
+            el.setAttribute('data-att-id', attId);
+            el.setAttribute('data-align', align);
+            if (pctVal) el.setAttribute('data-pct', pctVal);
+            if (durVal) el.setAttribute('data-duration', durVal);
+            if (titleAttr) el.setAttribute('data-title', titleAttr);
+            el.setAttribute('contenteditable', 'false');
+            walk(el);
+            continue;
+          }
+
           const rawSize = el.getAttribute('data-size') || 'medium';
           const size = validSizes.has(rawSize) ? rawSize : 'medium';
           const rawFit = el.getAttribute('data-fit') || 'fit';
@@ -234,6 +298,30 @@ export function sanitizeEditorHtml(html: string): string {
           }
           el.setAttribute('contenteditable', 'false');
           walk(el);
+          continue;
+        }
+
+        if (el.tagName === 'AUDIO' || el.tagName === 'VIDEO') {
+          const attId = (
+            el.getAttribute('data-att-id') ||
+            el.parentElement?.getAttribute('data-att-id') ||
+            ''
+          )
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, 128);
+          if (!attId || !el.parentElement?.classList.contains('ink-media-block')) {
+            el.remove();
+            continue;
+          }
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('data-att-id', attId);
+          el.setAttribute('controls', '');
+          el.setAttribute('preload', 'metadata');
+          if (el.tagName === 'VIDEO') {
+            el.setAttribute('playsinline', '');
+          }
           continue;
         }
 
@@ -363,7 +451,14 @@ export function sanitizeEditorHtml(html: string): string {
             } else {
               el.removeAttribute('style');
             }
-          } else if (name === 'class' && (attr.value === 'wiki-link-token' || attr.value === 'ink-image-frame')) {
+          } else if (
+            name === 'class' &&
+            (attr.value === 'wiki-link-token' ||
+              attr.value === 'ink-image-frame' ||
+              attr.value === 'ink-media-header' ||
+              attr.value === 'ink-media-title' ||
+              attr.value === 'ink-media-duration')
+          ) {
             // allow
           } else {
             el.removeAttribute(attr.name);

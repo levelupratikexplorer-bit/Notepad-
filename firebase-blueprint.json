@@ -409,7 +409,19 @@
         },
         "mimeType": {
           "type": "string",
-          "enum": ["image/jpeg", "image/png", "image/webp"]
+          "enum": [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "audio/webm",
+            "audio/mp4",
+            "audio/mpeg",
+            "audio/ogg",
+            "audio/wav",
+            "video/webm",
+            "video/mp4",
+            "video/quicktime"
+          ]
         },
         "width": {
           "type": "number"
