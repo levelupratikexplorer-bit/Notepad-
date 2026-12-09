@@ -60,6 +60,7 @@ import {
   revokeAllCachedAttachmentUrls,
   saveAllAttachmentsToStore,
   saveAttachmentToStore,
+  setActiveStoreDek,
 } from './utils/attachmentStore';
 import {
   applyThemeToDom,
@@ -287,6 +288,9 @@ export default function App() {
   attachmentsRef.current = attachments;
   const dekRef = useRef<CryptoKey | null>(dek);
   dekRef.current = dek;
+  useEffect(() => {
+    setActiveStoreDek(dek);
+  }, [dek]);
   const securityMetaRef = useRef<VaultSecurityMeta | null>(securityMeta);
   securityMetaRef.current = securityMeta;
 
@@ -622,6 +626,11 @@ export default function App() {
         }
 
         const cloud = await pullCloudVault(user);
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        let localAtts = attachmentsRef.current;
+        if (localAtts.length === 0 && (!encEnabled || dekRef.current)) {
+          localAtts = await loadAttachmentsFromStore(dekRef.current, encEnabled);
+        }
         const currentQueue = loadOfflineQueue(user.uid);
         const {
           merged,
@@ -634,14 +643,13 @@ export default function App() {
           cloud.vault,
           vaultDataRef.current,
           cloud.attachments,
-          attachmentsRef.current,
+          localAtts,
           cloud.deletedIds,
           currentQueue
         );
 
         commitVaultData(merged);
         commitAttachments(mergedAttachments);
-        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
         if (!encEnabled || dekRef.current) {
           await saveAllAttachmentsToStore(mergedAttachments, dekRef.current, encEnabled).catch(
             console.error
@@ -780,6 +788,7 @@ export default function App() {
       return;
     }
     revokeAllCachedAttachmentUrls();
+    setActiveStoreDek(null);
     commitAttachments([]);
     setDek(null);
     setIsLocked(true);
@@ -839,13 +848,24 @@ export default function App() {
   };
 
   const handleInitialPasswordSetup = async (masterPassword: string, pin?: string) => {
+    const existingAtts =
+      attachmentsRef.current.length > 0
+        ? attachmentsRef.current
+        : await loadAttachmentsFromStore(null, false);
     const res = await enableVaultEncryption(
       vaultData,
       masterPassword,
       pin,
       vaultData.preferences.autoLockMinutes
     );
-    await saveAllAttachmentsToStore(attachmentsRef.current, res.dek, true);
+    setActiveStoreDek(res.dek);
+    await saveAllAttachmentsToStore(existingAtts, res.dek, true, { previousDek: null });
+    const normalizedState = existingAtts.map((a) =>
+      a.mediaBlob instanceof Blob
+        ? { ...a, mediaBlob: undefined, dataUrl: '', hasLocalMediaChunks: true }
+        : a
+    );
+    commitAttachments(normalizedState);
     setDek(res.dek);
     setSecurityMeta(res.meta);
     setIsLocked(false);
@@ -854,6 +874,7 @@ export default function App() {
   const handleUnlock = async (credential: string, mode: 'master' | 'pin') => {
     try {
       const result = await unlockVaultWithCredential(credential, mode);
+      setActiveStoreDek(result.dek);
       const loadedAttachments = await loadAttachmentsFromStore(result.dek, true);
       setDek(result.dek);
       commitVaultData(result.data);
@@ -886,8 +907,16 @@ export default function App() {
       ? restoredAttachments
       : attachmentsRef.current;
     const useEncryption = Boolean(securityMeta?.encryptionEnabled && dek);
-    await saveAllAttachmentsToStore(nextAttachments, useEncryption ? dek : null, useEncryption);
-    commitAttachments(nextAttachments);
+    setActiveStoreDek(useEncryption ? dek : null);
+    await saveAllAttachmentsToStore(nextAttachments, useEncryption ? dek : null, useEncryption, {
+      pruneRemoved: Array.isArray(restoredAttachments),
+    });
+    const normalizedRestoredAtts = nextAttachments.map((a) =>
+      a.mediaBlob instanceof Blob
+        ? { ...a, mediaBlob: undefined, dataUrl: '', hasLocalMediaChunks: true }
+        : a
+    );
+    commitAttachments(normalizedRestoredAtts);
 
     commitVaultData(restoredData);
     setIsLocked(false);
@@ -1037,17 +1066,24 @@ export default function App() {
     async (newAttachments: VaultAttachment[]) => {
       if (newAttachments.length === 0) return;
       const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+      const persistedCopies: VaultAttachment[] = [];
       for (const att of newAttachments) {
         await saveAttachmentToStore(att, dekRef.current, encEnabled);
+        if (att.mediaBlob instanceof Blob) {
+          const { mediaBlob: _b, ...rest } = att;
+          persistedCopies.push({ ...rest, dataUrl: '', hasLocalMediaChunks: true });
+        } else {
+          persistedCopies.push(att);
+        }
       }
       commitAttachments((prev) => {
         const existingMap = new Map(prev.map((a) => [a.id, a]));
-        newAttachments.forEach((a) => existingMap.set(a.id, a));
+        persistedCopies.forEach((a) => existingMap.set(a.id, a));
         return Array.from(existingMap.values()).sort(
           (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
         );
       });
-      const syncable = newAttachments.filter(isCloudSyncableAttachment);
+      const syncable = persistedCopies.filter(isCloudSyncableAttachment);
       if (syncable.length > 0) {
         enqueueQueueUpdate((q) => {
           syncable.forEach((a) => {
@@ -1400,11 +1436,24 @@ export default function App() {
           commitVaultData(cloud.vault);
           setTheme(cloud.theme);
         }
-        if (cloud.attachments.length > 0) {
-          commitAttachments(cloud.attachments);
-          const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        const localAtts =
+          attachmentsRef.current.length > 0
+            ? attachmentsRef.current
+            : !encEnabled || dekRef.current
+              ? await loadAttachmentsFromStore(dekRef.current, encEnabled)
+              : [];
+        if (cloud.attachments.length > 0 || localAtts.length > 0) {
+          const cloudMap = new Map(cloud.attachments.map((a) => [a.id, a]));
+          localAtts.forEach((la) => {
+            if (!cloudMap.has(la.id)) cloudMap.set(la.id, la);
+          });
+          const mergedAtts = Array.from(cloudMap.values()).sort(
+            (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+          );
+          commitAttachments(mergedAtts);
           if (!encEnabled || dekRef.current) {
-            await saveAllAttachmentsToStore(cloud.attachments, dekRef.current, encEnabled).catch(
+            await saveAllAttachmentsToStore(mergedAtts, dekRef.current, encEnabled).catch(
               console.error
             );
           }
@@ -1982,13 +2031,26 @@ export default function App() {
                 setSessions(nextSessions);
               }}
               onEnableEncryption={async (masterPassword, pin) => {
+                const existingAtts =
+                  attachmentsRef.current.length > 0
+                    ? attachmentsRef.current
+                    : await loadAttachmentsFromStore(null, false);
                 const res = await enableVaultEncryption(
                   vaultData,
                   masterPassword,
                   pin,
                   vaultData.preferences.autoLockMinutes
                 );
-                await saveAllAttachmentsToStore(attachmentsRef.current, res.dek, true);
+                setActiveStoreDek(res.dek);
+                await saveAllAttachmentsToStore(existingAtts, res.dek, true, {
+                  previousDek: null,
+                });
+                const normalizedState = existingAtts.map((a) =>
+                  a.mediaBlob instanceof Blob
+                    ? { ...a, mediaBlob: undefined, dataUrl: '', hasLocalMediaChunks: true }
+                    : a
+                );
+                commitAttachments(normalizedState);
                 setDek(res.dek);
                 setSecurityMeta(res.meta);
               }}
@@ -2002,8 +2064,24 @@ export default function App() {
                 setSecurityMeta(updated);
               }}
               onDisableEncryption={async () => {
+                const prevDek = dek;
+                const existingAtts =
+                  attachmentsRef.current.length > 0
+                    ? attachmentsRef.current
+                    : prevDek
+                      ? await loadAttachmentsFromStore(prevDek, true)
+                      : [];
                 await disableVaultEncryption(vaultData);
-                await saveAllAttachmentsToStore(attachmentsRef.current, null, false);
+                await saveAllAttachmentsToStore(existingAtts, null, false, {
+                  previousDek: prevDek,
+                });
+                const normalizedState = existingAtts.map((a) =>
+                  a.mediaBlob instanceof Blob
+                    ? { ...a, mediaBlob: undefined, dataUrl: '', hasLocalMediaChunks: true }
+                    : a
+                );
+                setActiveStoreDek(null);
+                commitAttachments(normalizedState);
                 setDek(null);
                 setSecurityMeta(null);
               }}

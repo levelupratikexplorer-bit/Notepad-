@@ -151,13 +151,29 @@ function encodeCanvasWithinLimit(
     dim = Math.round(dim * 0.75);
   }
 
-  const fallback = renderScaledCanvas(img, 960);
-  const finalUrl = fallback.canvas.toDataURL('image/jpeg', 0.6);
+  let fallbackDim = Math.min(maxDim, 960);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fallback = renderScaledCanvas(img, fallbackDim);
+    for (const q of [0.55, 0.42, 0.3]) {
+      const finalUrl = fallback.canvas.toDataURL('image/jpeg', q);
+      if (finalUrl.length <= maxChars || (attempt === 2 && q === 0.3)) {
+        return {
+          dataUrl: finalUrl,
+          mimeType: 'image/jpeg',
+          width: fallback.width,
+          height: fallback.height,
+        };
+      }
+    }
+    fallbackDim = Math.max(120, Math.round(fallbackDim * 0.65));
+  }
+
+  const finalCanvas = renderScaledCanvas(img, Math.min(maxDim, 320));
   return {
-    dataUrl: finalUrl,
+    dataUrl: finalCanvas.canvas.toDataURL('image/jpeg', 0.45),
     mimeType: 'image/jpeg',
-    width: fallback.width,
-    height: fallback.height,
+    width: finalCanvas.width,
+    height: finalCanvas.height,
   };
 }
 

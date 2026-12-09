@@ -66,7 +66,10 @@ import type {
   VaultAttachment,
   VaultDocument,
 } from '../types/vault';
-import { getCachedAttachmentUrls } from '../utils/attachmentStore';
+import {
+  getCachedAttachmentUrls,
+  resolveAttachmentMediaUrlAsync,
+} from '../utils/attachmentStore';
 import {
   exportDocumentAsDocx,
   exportDocumentAsHtml,
@@ -81,6 +84,7 @@ import {
   formatFileSizeShort,
   formatMediaDuration,
   getAttachmentMediaKind,
+  isCloudSyncableAttachment,
   isSupportedAudioVideoFile,
   processAudioVideoFile,
 } from '../utils/mediaProcessor';
@@ -205,6 +209,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaFileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
+  const replaceMediaInputRef = useRef<HTMLInputElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastDocIdRef = useRef<string>(doc.id);
@@ -216,6 +221,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const selectedMediaRef = useRef<HTMLElement | null>(null);
   const hoveredFigureRef = useRef<HTMLElement | null>(null);
   const replaceTargetFigureRef = useRef<HTMLElement | null>(null);
+  const replaceTargetMediaRef = useRef<HTMLElement | null>(null);
   const besideTargetFigureRef = useRef<HTMLElement | null>(null);
 
   const [title, setTitle] = useState(doc.title);
@@ -566,8 +572,24 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       if (att) {
         fig.classList.remove('is-missing');
         const { fullUrl } = getCachedAttachmentUrls(att);
-        if (img.getAttribute('src') !== fullUrl) {
-          img.src = fullUrl;
+        if (fullUrl) {
+          if (img.getAttribute('src') !== fullUrl) {
+            img.src = fullUrl;
+          }
+        } else if (att.hasLocalMediaChunks) {
+          void resolveAttachmentMediaUrlAsync(att).then((resolvedUrl) => {
+            if (
+              !resolvedUrl ||
+              !fig.isConnected ||
+              !img.isConnected ||
+              fig.getAttribute('data-att-id') !== att.id
+            ) {
+              return;
+            }
+            if (img.getAttribute('src') !== resolvedUrl) {
+              img.src = resolvedUrl;
+            }
+          });
         }
         if (!img.getAttribute('alt')) {
           img.alt = att.name;
@@ -594,11 +616,6 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const mediaEl = fig.querySelector<HTMLMediaElement>('audio[data-att-id], video[data-att-id]');
       if (!mediaEl) return;
       if (att) {
-        fig.classList.remove('is-missing');
-        const { fullUrl } = getCachedAttachmentUrls(att);
-        if (mediaEl.getAttribute('src') !== fullUrl) {
-          mediaEl.src = fullUrl;
-        }
         const titleEl = fig.querySelector('.ink-media-title');
         if (titleEl && !titleEl.textContent?.trim()) {
           titleEl.textContent = att.name;
@@ -607,8 +624,46 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         if (durEl && !durEl.textContent?.trim() && att.durationSeconds !== undefined) {
           durEl.textContent = formatMediaDuration(att.durationSeconds);
         }
+
+        const { fullUrl } = getCachedAttachmentUrls(att);
+        if (fullUrl) {
+          fig.classList.remove('is-missing');
+          fig.removeAttribute('data-loading');
+          if (mediaEl.getAttribute('src') !== fullUrl) {
+            mediaEl.src = fullUrl;
+          }
+        } else if (att.hasLocalMediaChunks) {
+          fig.classList.remove('is-missing');
+          fig.setAttribute('data-loading', 'true');
+          void resolveAttachmentMediaUrlAsync(att).then((resolvedUrl) => {
+            if (
+              !fig.isConnected ||
+              !mediaEl.isConnected ||
+              fig.getAttribute('data-att-id') !== att.id
+            ) {
+              return;
+            }
+            fig.removeAttribute('data-loading');
+            if (!resolvedUrl) {
+              fig.classList.add('is-missing');
+              mediaEl.removeAttribute('src');
+              return;
+            }
+            fig.classList.remove('is-missing');
+            if (mediaEl.getAttribute('src') !== resolvedUrl) {
+              mediaEl.src = resolvedUrl;
+            }
+            window.requestAnimationFrame(() => refreshOverlayMetrics());
+          });
+        } else {
+          fig.removeAttribute('data-loading');
+          fig.classList.add('is-missing');
+          mediaEl.removeAttribute('src');
+        }
       } else {
+        fig.removeAttribute('data-loading');
         fig.classList.add('is-missing');
+        mediaEl.removeAttribute('src');
       }
     });
 
@@ -993,7 +1048,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       player.playsInline = true;
     }
     const { fullUrl } = getCachedAttachmentUrls(att);
-    player.src = fullUrl;
+    if (fullUrl) {
+      player.src = fullUrl;
+    }
 
     figure.appendChild(header);
     figure.appendChild(player);
@@ -1353,6 +1410,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     options?: {
       dropRange?: Range | null;
       replaceTarget?: HTMLElement | null;
+      replaceMediaTarget?: HTMLElement | null;
       besideTarget?: HTMLElement | null;
       besidePosition?: 'before' | 'after';
     }
@@ -1363,7 +1421,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const rejectedNames: string[] = [];
 
     for (const file of files) {
-      if (isSupportedImageFile(file)) {
+      if (!options?.replaceMediaTarget && isSupportedImageFile(file)) {
         validImageFiles.push(file);
       } else if (!options?.replaceTarget && isSupportedAudioVideoFile(file)) {
         validMediaFiles.push(file);
@@ -1465,6 +1523,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         }
         hydrateEditorImages();
         handleEditorInput();
+        pushHistoryCheckpoint();
         selectFigure(fig);
       } else if (options?.besideTarget && options.besideTarget.isConnected) {
         insertImagesBesideFigure(
@@ -1478,7 +1537,65 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
 
     if (processedMedia.length > 0) {
-      insertMediaBlocksAtRange(processedMedia, options?.dropRange);
+      if (options?.replaceMediaTarget && options.replaceMediaTarget.isConnected) {
+        const nextAtt = processedMedia[0];
+        const fig = options.replaceMediaTarget;
+        const nextKind = getAttachmentMediaKind(nextAtt) === 'video' ? 'video' : 'audio';
+        const durText = formatMediaDuration(nextAtt.durationSeconds);
+        const existingTitle = fig.getAttribute('data-title')?.trim();
+        const displayTitle = existingTitle || nextAtt.name;
+
+        fig.className = `ink-media-block ${nextKind === 'video' ? 'ink-video-block' : 'ink-audio-block'}`;
+        fig.setAttribute('data-media-type', nextKind);
+        fig.setAttribute('data-att-id', nextAtt.id);
+        fig.setAttribute('data-duration', durText);
+        fig.setAttribute('data-title', displayTitle);
+        fig.removeAttribute('data-loading');
+
+        const titleEl = fig.querySelector('.ink-media-title');
+        if (titleEl) titleEl.textContent = displayTitle;
+        const durEl = fig.querySelector('.ink-media-duration');
+        if (durEl) durEl.textContent = durText;
+
+        const existingPlayer = fig.querySelector<HTMLMediaElement>('audio, video');
+        const nextTag = nextKind === 'video' ? 'video' : 'audio';
+        let player: HTMLMediaElement | null = existingPlayer;
+        if (!player || player.tagName.toLowerCase() !== nextTag) {
+          const freshPlayer = document.createElement(nextTag);
+          freshPlayer.controls = true;
+          freshPlayer.preload = 'metadata';
+          if (nextKind === 'video' && freshPlayer instanceof HTMLVideoElement) {
+            freshPlayer.playsInline = true;
+          }
+          if (player) {
+            player.replaceWith(freshPlayer);
+          } else {
+            const cap = fig.querySelector('figcaption.ink-image-caption');
+            if (cap) {
+              cap.before(freshPlayer);
+            } else {
+              fig.appendChild(freshPlayer);
+            }
+          }
+          player = freshPlayer;
+        }
+        player.setAttribute('data-att-id', nextAtt.id);
+        const { fullUrl } = getCachedAttachmentUrls(nextAtt);
+        if (fullUrl) {
+          player.src = fullUrl;
+        }
+
+        if (existingTitle && existingTitle !== nextAtt.name) {
+          void onUpdateAttachment(nextAtt.id, { name: existingTitle });
+        }
+
+        hydrateEditorImages();
+        handleEditorInput(true);
+        pushHistoryCheckpoint();
+        selectMediaBlock(fig);
+      } else {
+        insertMediaBlocksAtRange(processedMedia, options?.dropRange);
+      }
     }
   };
 
@@ -2091,6 +2208,15 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         setIsEditingCaption(true);
         return;
       }
+      if (selectedMediaRef.current === mediaFig) {
+        const aid = mediaFig.getAttribute('data-att-id');
+        if (!aid || !attachmentMap.get(aid)) {
+          e.preventDefault();
+          replaceTargetMediaRef.current = mediaFig;
+          replaceMediaInputRef.current?.click();
+          return;
+        }
+      }
       // Do not preventDefault on native <audio>/<video> controls so play/pause/seek work smoothly
       selectMediaBlock(mediaFig);
       return;
@@ -2105,8 +2231,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         return;
       }
       if (selectedFigureRef.current === figureEl) {
-        // Clicking an already-selected image opens fullscreen viewer
-        openViewerForFigure(figureEl);
+        const aid = figureEl.getAttribute('data-att-id');
+        if (!aid || !attachmentMap.get(aid)) {
+          replaceTargetFigureRef.current = figureEl;
+          replaceInputRef.current?.click();
+        } else {
+          // Clicking an already-selected image opens fullscreen viewer
+          openViewerForFigure(figureEl);
+        }
       } else {
         selectFigure(figureEl);
       }
@@ -2956,7 +3088,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     fig.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
 
-  const handleDownloadActiveMedia = () => {
+  const handleDownloadActiveMedia = async () => {
     if (!selectedMediaMeta) return;
     const att = attachmentMap.get(selectedMediaMeta.attId);
     if (!att) return;
@@ -2973,15 +3105,27 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     const ext = extMap[att.mimeType] || 'webm';
     const baseName = (att.name || 'recording').replace(/[^a-z0-9\-_.\s]/gi, '_');
     const fileName = baseName.toLowerCase().endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
-    const { fullUrl } = getCachedAttachmentUrls(att);
-    const downloadUrl = fullUrl || att.dataUrl;
-    if (!downloadUrl) return;
+    const downloadUrl =
+      getCachedAttachmentUrls(att).fullUrl ||
+      (await resolveAttachmentMediaUrlAsync(att)) ||
+      att.dataUrl;
+    if (!downloadUrl) {
+      setImageError('Recording file is unavailable locally on this device.');
+      return;
+    }
     const a = document.createElement('a');
     a.href = downloadUrl;
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
+  };
+
+  const handleTriggerReplaceMedia = () => {
+    const fig = selectedMediaRef.current?.isConnected ? selectedMediaRef.current : null;
+    if (!fig) return;
+    replaceTargetMediaRef.current = fig;
+    replaceMediaInputRef.current?.click();
   };
 
   const applyMediaTitleUpdate = (
@@ -3318,6 +3462,21 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           replaceTargetFigureRef.current = null;
           if (files.length > 0 && targetFig) {
             void processAndInsertFiles([files[0]], { replaceTarget: targetFig });
+          }
+        }}
+      />
+      <input
+        ref={replaceMediaInputRef}
+        type="file"
+        accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.webm,.mp4,.mov,.m4v"
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          const targetMedia = replaceTargetMediaRef.current;
+          replaceTargetMediaRef.current = null;
+          if (files.length > 0 && targetMedia) {
+            void processAndInsertFiles([files[0]], { replaceMediaTarget: targetMedia });
           }
         }}
       />
@@ -4070,6 +4229,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                                       ? ` · ${formatMediaDuration(att.durationSeconds)}`
                                       : ''}
                                     {` · ${formatFileSizeShort(att.sizeBytes)}`}
+                                    {!isCloudSyncableAttachment(att) ? ' · Local (.zip backup)' : ''}
                                   </div>
                                 </div>
                               </button>
@@ -4779,14 +4939,23 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                       <Expand className="w-3.5 h-3.5" />
                     </button>
 
-                    {/* Replace Image */}
+                    {/* Replace / Re-upload Image */}
                     <button
                       type="button"
                       onClick={handleTriggerReplaceImage}
-                      title="Replace Image"
-                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                      title={
+                        attachmentMap.get(activeMeta.attId)
+                          ? 'Replace Image'
+                          : 'Re-upload Missing Image'
+                      }
+                      className={
+                        attachmentMap.get(activeMeta.attId)
+                          ? 'p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer'
+                          : 'px-2 py-1 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer'
+                      }
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
+                      {!attachmentMap.get(activeMeta.attId) && <span>Re-upload</span>}
                     </button>
 
                     {/* Remove Image */}
@@ -5211,12 +5380,32 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
                 <button
                   type="button"
-                  onClick={handleDownloadActiveMedia}
-                  title="Download Recording"
-                  className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                  onClick={handleTriggerReplaceMedia}
+                  title={
+                    attachmentMap.get(selectedMediaMeta.attId)
+                      ? 'Replace Recording'
+                      : 'Re-upload Missing Recording'
+                  }
+                  className={
+                    attachmentMap.get(selectedMediaMeta.attId)
+                      ? 'p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer'
+                      : 'px-2 py-1 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer'
+                  }
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {!attachmentMap.get(selectedMediaMeta.attId) && <span>Re-upload</span>}
                 </button>
+
+                {attachmentMap.get(selectedMediaMeta.attId) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadActiveMedia()}
+                    title="Download Recording"
+                    className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 <button
                   type="button"

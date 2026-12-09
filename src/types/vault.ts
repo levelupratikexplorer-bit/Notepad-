@@ -101,6 +101,8 @@ export interface VaultAttachment {
   durationSeconds?: number;
   dataUrl: string;
   mediaBlob?: Blob;
+  hasLocalMediaChunks?: boolean;
+  mediaChunkCount?: number;
   thumbnailDataUrl: string;
   noteIds: string[];
   createdAt: string;

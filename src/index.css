@@ -592,8 +592,17 @@
   outline: none;
 }
 
+.ink-editor-content figure.ink-media-block[data-loading='true']::after {
+  content: 'Loading encrypted recording...';
+  display: block;
+  padding: 0.65rem 1rem;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--accent-text);
+}
+
 .ink-editor-content figure.ink-media-block.is-missing::after {
-  content: 'Recording unavailable locally · Keep device synced or restore encrypted backup';
+  content: 'Recording unavailable on this device · Restore .zip backup or tap Re-upload';
   display: block;
   padding: 0.85rem 1rem;
   text-align: center;

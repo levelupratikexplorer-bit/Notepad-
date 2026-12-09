@@ -13,10 +13,12 @@ export function getAttachmentMediaKind(att: Pick<VaultAttachment, 'mimeType'>): 
 export function isCloudSyncableAttachment(
   att: Pick<VaultAttachment, 'dataUrl' | 'thumbnailDataUrl' | 'sizeBytes'> & {
     mediaBlob?: Blob;
+    hasLocalMediaChunks?: boolean;
   }
 ): boolean {
   return (
     !att.mediaBlob &&
+    !att.hasLocalMediaChunks &&
     att.sizeBytes <= 1000000 &&
     Boolean(att.dataUrl) &&
     att.dataUrl.length <= MAX_CLOUD_SYNC_DATA_URL_CHARS &&

@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import type { VaultAttachment, VaultData, VaultDocument } from '../types/vault';
-import { getAttachmentDataUrlAsync } from './attachmentStore';
+import { getAttachmentBlobAsync, getAttachmentDataUrlAsync } from './attachmentStore';
 import {
   decryptBinaryWithKey,
   decryptJsonWithStandalonePassphrase,
@@ -405,14 +405,31 @@ export async function exportEncryptedZipBackup(
   attachments: VaultAttachment[] = []
 ) {
   const { salt, blob } = await encryptWithStandalonePassphrase(backupPassphrase, data);
-  const serializableAttachments = attachments.map((att) => {
+  const resolvedBlobMap = new Map<string, Blob>();
+  for (const att of attachments) {
     if (att.mediaBlob instanceof Blob) {
-      const { mediaBlob: _blob, ...metaOnly } = att;
+      resolvedBlobMap.set(att.id, att.mediaBlob);
+    } else if (att.hasLocalMediaChunks || !att.dataUrl) {
+      const assembled = await getAttachmentBlobAsync(att);
+      if (assembled instanceof Blob) {
+        resolvedBlobMap.set(att.id, assembled);
+      }
+    }
+  }
+
+  const serializableAttachments = attachments.map((att) => {
+    if (att.mediaBlob instanceof Blob || resolvedBlobMap.has(att.id) || att.hasLocalMediaChunks) {
+      const {
+        mediaBlob: _blob,
+        hasLocalMediaChunks: _chunks,
+        mediaChunkCount: _count,
+        ...metaOnly
+      } = att;
       return { ...metaOnly, dataUrl: '' };
     }
     return att;
   });
-  const blobAttachments = attachments.filter((att) => att.mediaBlob instanceof Blob);
+  const blobAttachments = attachments.filter((att) => resolvedBlobMap.has(att.id));
   const mediaSalt = blobAttachments.length > 0 ? generateRandomSalt() : undefined;
 
   const attEncrypted =
@@ -454,8 +471,9 @@ export async function exportEncryptedZipBackup(
     const mediaKey = await deriveStandaloneKey(backupPassphrase, mediaSalt);
     const mediaFolder = zip.folder('media');
     for (const att of blobAttachments) {
-      if (!att.mediaBlob || !mediaFolder) continue;
-      const rawBuf = await att.mediaBlob.arrayBuffer();
+      const mediaBlob = resolvedBlobMap.get(att.id);
+      if (!mediaBlob || !mediaFolder) continue;
+      const rawBuf = await mediaBlob.arrayBuffer();
       const packed = await encryptBinaryWithKey(mediaKey, rawBuf);
       mediaFolder.file(`${att.id}.bin`, packed, { compression: 'STORE' });
     }
