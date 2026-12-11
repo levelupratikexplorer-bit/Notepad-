@@ -4,6 +4,7 @@ import {
   Cloud,
   CloudUpload,
   Download,
+  FolderOpen,
   KeyRound,
   Laptop,
   Lock,
@@ -26,7 +27,9 @@ import type {
 } from '../types/vault';
 import { getOrCreateDeviceSessionId } from '../utils/cloudSync';
 import {
+  convertEncryptedZipToReadableArchive,
   exportEncryptedZipBackup,
+  exportReadableHtmlZipArchive,
   importEncryptedZipBackup,
 } from '../utils/exportDocuments';
 import { formatRelativeDate } from '../utils/textMetrics';
@@ -115,6 +118,11 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   const [backupPassword, setBackupPassword] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [restorePassword, setRestorePassword] = useState('');
+  const [includePrivateReadable, setIncludePrivateReadable] = useState(true);
+  const [archiveProgress, setArchiveProgress] = useState<{
+    pct: number;
+    label: string;
+  } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -268,6 +276,59 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
         text: err instanceof Error ? err.message : 'Failed to decrypt backup archive.',
       });
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportReadableArchive = async () => {
+    setStatusMessage(null);
+    setBusy(true);
+    setArchiveProgress({ pct: 5, label: 'Preparing folders and webpages...' });
+    try {
+      const summary = await exportReadableHtmlZipArchive(vaultData, attachments, {
+        includePrivate: includePrivateReadable,
+        onProgress: (pct, label) => setArchiveProgress({ pct, label }),
+      });
+      setStatusMessage({
+        type: 'success',
+        text: `Readable folder archive (.zip) downloaded: ${summary.documentCount} HTML webpages, ${summary.storyCount} Story Studio pages, and ${summary.mediaFileCount} external media files.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Readable archive export failed.',
+      });
+    } finally {
+      setArchiveProgress(null);
+      setBusy(false);
+    }
+  };
+
+  const handleConvertZipToReadable = async () => {
+    setStatusMessage(null);
+    if (!restoreFile || !restorePassword) return;
+    setBusy(true);
+    setArchiveProgress({ pct: 5, label: 'Decrypting backup archive...' });
+    try {
+      const summary = await convertEncryptedZipToReadableArchive(
+        restoreFile,
+        restorePassword,
+        {
+          includePrivate: true,
+          onProgress: (pct, label) => setArchiveProgress({ pct, label }),
+        }
+      );
+      setStatusMessage({
+        type: 'success',
+        text: `Converted backup into readable folders (.zip): ${summary.documentCount} HTML webpages, ${summary.storyCount} Story Studio pages, and ${summary.mediaFileCount} external media files.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to convert encrypted archive.',
+      });
+    } finally {
+      setArchiveProgress(null);
       setBusy(false);
     }
   };
@@ -789,16 +850,73 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
               placeholder="Backup decryption passphrase..."
               className="w-full bg-[var(--bg-inset)] border border-[var(--border-strong)] focus:border-[var(--accent)] rounded-lg px-3.5 py-2.5 text-xs text-[var(--text-primary)] outline-none"
             />
+              <button
+                type="submit"
+                disabled={!restoreFile || !restorePassword || busy}
+                className="w-full py-2.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] font-semibold cursor-pointer disabled:opacity-40"
+              >
+                Decrypt &amp; Restore Vault
+              </button>
+              <button
+                type="button"
+                disabled={!restoreFile || !restorePassword || busy}
+                onClick={handleConvertZipToReadable}
+                className="w-full py-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--accent-text)] font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>Convert Backup .zip to Readable Folders (HTML)</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Section 4: Portable Offline Reader Archive (.zip) — No App Required */}
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex items-center gap-2.5">
+                <FolderOpen className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Export Portable Offline Archive (.zip) &mdash; Folders, Webpages &amp; Print-to-PDF
+                </h2>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Unzips anywhere on Android, iOS, Windows, or Mac into your exact Collections, Folders, and Story Studio structure. Every note opens offline as a clean `.html` webpage (with embedded photos, playable audio/video, an `index.html` library search hub, and a 1-tap <strong className="text-[var(--text-primary)]">Print / Save PDF</strong> button) &mdash; even without this app.
+              </p>
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={includePrivateReadable}
+                  onChange={(e) => setIncludePrivateReadable(e.target.checked)}
+                  className="accent-[var(--accent)] rounded cursor-pointer"
+                />
+                <span>Include private folders in readable archive</span>
+              </label>
+              {archiveProgress && (
+                <div className="pt-1 space-y-1 max-w-sm">
+                  <div className="flex justify-between text-[11px] text-[var(--accent-text)] font-medium">
+                    <span>{archiveProgress.label}</span>
+                    <span>{archiveProgress.pct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--accent)] transition-all duration-200"
+                      style={{ width: `${archiveProgress.pct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
-              type="submit"
-              disabled={!restoreFile || !restorePassword || busy}
-              className="w-full py-2.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] font-semibold cursor-pointer disabled:opacity-40"
+              type="button"
+              disabled={busy}
+              onClick={handleExportReadableArchive}
+              className="px-5 py-2.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
             >
-              Decrypt &amp; Restore Vault
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Readable Folders (.zip)</span>
             </button>
-          </form>
+          </div>
         </div>
       </div>
-    </div>
   );
 };
