@@ -510,8 +510,9 @@
   position: relative;
   display: block;
   margin: 1.25rem auto;
-  width: 100%;
+  width: auto;
   max-width: 100%;
+  min-width: min(260px, 100%);
   border-radius: 0.85rem;
   border: 1.5px solid var(--border-subtle);
   background-color: var(--bg-surface);

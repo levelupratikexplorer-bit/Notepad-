@@ -100,6 +100,11 @@ import {
   sanitizeEditorHtml,
 } from '../utils/textMetrics';
 import {
+  type CaretInsertionAnchor,
+  captureCaretAnchor,
+  insertBlocksAtCaret,
+} from '../utils/editorBlockInsertion';
+import {
   HIGHLIGHT_PRESETS,
   type HighlightChoice,
   applyHighlightToSelection,
@@ -241,6 +246,8 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const replaceMediaInputRef = useRef<HTMLInputElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  const savedAnchorRef = useRef<CaretInsertionAnchor | null>(null);
+  const pendingMediaAnchorRef = useRef<CaretInsertionAnchor | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastDocIdRef = useRef<string>(doc.id);
   const pendingPatchRef = useRef<{ docId: string; patch: Partial<VaultDocument> } | null>(null);
@@ -685,7 +692,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const attId = fig.getAttribute('data-att-id');
       if (!attId) return;
       const customPct = Number(fig.getAttribute('data-pct'));
-      if (Number.isFinite(customPct) && customPct >= 35 && customPct <= 100) {
+      if (Number.isFinite(customPct) && customPct >= 35 && customPct < 100) {
         fig.style.width = `${Math.round(customPct)}%`;
         fig.style.maxWidth = `${Math.round(customPct)}%`;
       } else {
@@ -740,8 +747,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           badgeStatus = 'device';
           badgeLabel = 'Device Only';
         }
-        fig.setAttribute('data-cloud-status', badgeStatus);
-        if (headerEl) {
+        if (fig.getAttribute('data-cloud-status') !== badgeStatus) {
+          fig.setAttribute('data-cloud-status', badgeStatus);
+        }
+        if (headerEl && headerEl.getAttribute('data-cloud-label') !== badgeLabel) {
           headerEl.setAttribute('data-cloud-label', badgeLabel);
         }
 
@@ -846,6 +855,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           sel.removeAllRanges();
           sel.addRange(r);
           savedRangeRef.current = r.cloneRange();
+          savedAnchorRef.current = captureCaretAnchor(root, doc.id, r);
         }
         return;
       }
@@ -909,6 +919,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       setIsRenamingMedia(false);
       setRenamingVaultMediaId(null);
       setImageError(null);
+      savedRangeRef.current = null;
+      savedAnchorRef.current = null;
+      pendingMediaAnchorRef.current = null;
       setShowMediaPicker(false);
       setRecorderModalMode(null);
       setFloatingHighlightPos(null);
@@ -938,7 +951,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       editorRef.current &&
       document.activeElement !== editorRef.current &&
       !canvasContainerRef.current?.contains(document.activeElement) &&
-      !pendingPatchRef.current
+      !pendingPatchRef.current &&
+      !pendingMediaAnchorRef.current &&
+      recorderModalMode === null &&
+      !uploadStatus
     ) {
       const cleanIncoming = sanitizeEditorHtml(doc.content);
       const cleanCurrent = sanitizeEditorHtml(editorRef.current.innerHTML);
@@ -959,7 +975,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
     setTitle(doc.title);
     setSubtitle(doc.subtitle);
-  }, [doc.id, doc.title, doc.subtitle, doc.content, hydrateEditorImages, resetEditorHistory]);
+  }, [doc.id, doc.title, doc.subtitle, doc.content, hydrateEditorImages, resetEditorHistory, recorderModalMode, uploadStatus]);
 
   useEffect(() => {
     if (editorRef.current) {
@@ -1012,15 +1028,34 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     };
   }, []);
 
-  const saveSelectionRange = () => {
+  const saveSelectionRange = useCallback(() => {
     const sel = window.getSelection();
     const root = editorRef.current;
     if (!sel || sel.rangeCount === 0 || !root) return;
     const range = sel.getRangeAt(0);
     if (root.contains(range.commonAncestorContainer)) {
       savedRangeRef.current = range.cloneRange();
+      savedAnchorRef.current = captureCaretAnchor(root, doc.id, range);
     }
-  };
+  }, [doc.id]);
+
+  // Continuously capture caret position on desktop, Android tablets, and S-Pen/touch devices
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const root = editorRef.current;
+      const sel = window.getSelection();
+      if (!root || !sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (root.contains(range.commonAncestorContainer)) {
+        savedRangeRef.current = range.cloneRange();
+        savedAnchorRef.current = captureCaretAnchor(root, doc.id, range);
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [doc.id]);
 
   const scheduleSave = (nextPatch: Partial<VaultDocument>) => {
     setSaveState('saving');
@@ -1051,6 +1086,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   const handleEditorInput = useCallback(
     (skipHistorySchedule = false) => {
       if (!editorRef.current) return;
+      saveSelectionRange();
       const rawHtml = editorRef.current.innerHTML;
       const clean = sanitizeEditorHtml(rawHtml);
       const metrics = computeTextMetrics(clean);
@@ -1069,7 +1105,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       }
       window.requestAnimationFrame(() => refreshOverlayMetrics());
     },
-    [doc.id, pushHistoryCheckpoint, refreshOverlayMetrics]
+    [doc.id, pushHistoryCheckpoint, refreshOverlayMetrics, saveSelectionRange]
   );
 
   const selectMediaBlock = useCallback(
@@ -1439,102 +1475,32 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     }
   };
 
-  // Insert one or more audio/video recording blocks cleanly between paragraphs
+  // Insert one or more audio/video recording blocks strictly at the cursor/saved anchor position
   const insertMediaBlocksAtRange = (
     attsToInsert: VaultAttachment[],
-    explicitRange?: Range | null
+    explicitRange?: Range | null,
+    explicitAnchor?: CaretInsertionAnchor | null
   ) => {
     const root = editorRef.current;
     if (!root || attsToInsert.length === 0) return;
 
-    let range = explicitRange || savedRangeRef.current;
-    if (!range || !root.contains(range.commonAncestorContainer)) {
-      range = document.createRange();
-      range.selectNodeContents(root);
-      range.collapse(false);
-    }
-
-    let topBlock: Node | null = range.startContainer;
-    if (topBlock === root) {
-      topBlock = root.childNodes[range.startOffset] || null;
-    } else {
-      while (topBlock && topBlock.parentNode !== root) {
-        topBlock = topBlock.parentNode;
-      }
-    }
-
-    const fragment = document.createDocumentFragment();
     const insertedBlocks = attsToInsert.map((att) => createMediaFigureElement(att));
-    const lastInsertedMedia = insertedBlocks[insertedBlocks.length - 1] || null;
-    insertedBlocks.forEach((b) => fragment.appendChild(b));
+    const anchorToUse = explicitAnchor ?? pendingMediaAnchorRef.current ?? savedAnchorRef.current;
+    const { lastInserted: lastInsertedMedia, nextEditableBlock } = insertBlocksAtCaret(
+      root,
+      doc.id,
+      insertedBlocks,
+      anchorToUse,
+      explicitRange ?? null
+    );
+    pendingMediaAnchorRef.current = null;
 
-    if (!topBlock || !topBlock.parentNode) {
-      root.appendChild(fragment);
-      const trailingP = document.createElement('p');
-      trailingP.appendChild(document.createElement('br'));
-      root.appendChild(trailingP);
-    } else if (topBlock instanceof HTMLElement && isMediaOrImageBlock(topBlock)) {
-      topBlock.after(fragment);
-      if (lastInsertedMedia && !lastInsertedMedia.nextSibling) {
-        const trailingP = document.createElement('p');
-        trailingP.appendChild(document.createElement('br'));
-        lastInsertedMedia.after(trailingP);
-      }
-    } else if (topBlock.nodeType === Node.TEXT_NODE) {
-      const p = document.createElement('p');
-      topBlock.parentNode.insertBefore(p, topBlock);
-      p.appendChild(topBlock);
-      p.after(fragment);
-    } else if (topBlock instanceof HTMLElement) {
-      const blockText = (topBlock.textContent || '').trim();
-      const hasMediaInside = Boolean(topBlock.querySelector('img, audio, video'));
-      if (!blockText && !hasMediaInside) {
-        const hadNextSibling = Boolean(topBlock.nextSibling);
-        topBlock.replaceWith(fragment);
-        if (!hadNextSibling && lastInsertedMedia) {
-          const trailingP = document.createElement('p');
-          trailingP.appendChild(document.createElement('br'));
-          lastInsertedMedia.after(trailingP);
-        }
-      } else {
-        const tailRange = document.createRange();
-        tailRange.setStart(range.startContainer, range.startOffset);
-        tailRange.setEndAfter(topBlock.lastChild || topBlock);
-        const tailText = tailRange.toString().trim();
-
-        const headRange = document.createRange();
-        headRange.setStartBefore(topBlock.firstChild || topBlock);
-        headRange.setEnd(range.startContainer, range.startOffset);
-        const headText = headRange.toString().trim();
-
-        if (!headText) {
-          topBlock.before(fragment);
-        } else if (!tailText) {
-          topBlock.after(fragment);
-          if (lastInsertedMedia && !lastInsertedMedia.nextSibling) {
-            const trailingP = document.createElement('p');
-            trailingP.appendChild(document.createElement('br'));
-            lastInsertedMedia.after(trailingP);
-          }
-        } else {
-          const extracted = tailRange.extractContents();
-          const afterBlock = document.createElement(
-            topBlock.tagName === 'H1' ||
-              topBlock.tagName === 'H2' ||
-              topBlock.tagName === 'H3' ||
-              topBlock.tagName === 'BLOCKQUOTE'
-              ? 'p'
-              : topBlock.tagName.toLowerCase()
-          );
-          afterBlock.appendChild(extracted);
-          topBlock.after(fragment);
-          if (lastInsertedMedia) {
-            lastInsertedMedia.after(afterBlock);
-          }
-        }
-      }
-    } else {
-      root.appendChild(fragment);
+    if (nextEditableBlock) {
+      const nextRange = document.createRange();
+      nextRange.setStart(nextEditableBlock, 0);
+      nextRange.collapse(true);
+      savedRangeRef.current = nextRange.cloneRange();
+      savedAnchorRef.current = captureCaretAnchor(root, doc.id, nextRange);
     }
 
     hydrateEditorImages();
@@ -1554,12 +1520,22 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     files: File[],
     options?: {
       dropRange?: Range | null;
+      insertionAnchor?: CaretInsertionAnchor | null;
       replaceTarget?: HTMLElement | null;
       replaceMediaTarget?: HTMLElement | null;
       besideTarget?: HTMLElement | null;
       besidePosition?: 'before' | 'after';
     }
   ) => {
+    // Snapshot the cursor anchor BEFORE any async file decoding or IndexedDB writes
+    const capturedAnchor =
+      options?.insertionAnchor ??
+      pendingMediaAnchorRef.current ??
+      captureCaretAnchor(editorRef.current, doc.id, options?.dropRange ?? savedRangeRef.current) ??
+      savedAnchorRef.current;
+    if (capturedAnchor) {
+      pendingMediaAnchorRef.current = capturedAnchor;
+    }
     setImageError(null);
     const validImageFiles: File[] = [];
     const validMediaFiles: File[] = [];
@@ -1577,13 +1553,17 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
     const totalFiles = validImageFiles.length + validMediaFiles.length;
     if (rejectedNames.length > 0 && totalFiles === 0) {
+      pendingMediaAnchorRef.current = null;
       setImageError(
         `Unsupported format (${rejectedNames.join(', ')}). Use JPG/PNG/WEBP images or MP3/WAV/M4A/OGG/MP4/MOV/WebM media.`
       );
       return;
     }
 
-    if (totalFiles === 0) return;
+    if (totalFiles === 0) {
+      pendingMediaAnchorRef.current = null;
+      return;
+    }
 
     const processedImages: VaultAttachment[] = [];
     const processedMedia: VaultAttachment[] = [];
@@ -1641,11 +1621,15 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       );
     }
 
-    if (allProcessed.length === 0) return;
+    if (allProcessed.length === 0) {
+      pendingMediaAnchorRef.current = null;
+      return;
+    }
 
     try {
       await onAddAttachments(allProcessed);
     } catch (err) {
+      pendingMediaAnchorRef.current = null;
       setImageError(
         err instanceof Error
           ? err.message
@@ -1742,14 +1726,20 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         pushHistoryCheckpoint();
         selectMediaBlock(fig);
       } else {
-        insertMediaBlocksAtRange(processedMedia, options?.dropRange);
+        insertMediaBlocksAtRange(processedMedia, options?.dropRange, capturedAnchor);
       }
+    } else {
+      pendingMediaAnchorRef.current = null;
     }
   };
 
   const handleReuseVaultAttachment = async (att: VaultAttachment) => {
     const kind = getAttachmentMediaKind(att);
     if (kind !== 'image') {
+      const capturedAnchor =
+        pendingMediaAnchorRef.current ??
+        captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+        savedAnchorRef.current;
       setShowMediaPicker(false);
       setImageError(null);
       if (!att.noteIds.includes(doc.id)) {
@@ -1757,7 +1747,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           noteIds: [...att.noteIds, doc.id],
         });
       }
-      insertMediaBlocksAtRange([att]);
+      insertMediaBlocksAtRange([att], null, capturedAnchor);
       return;
     }
 
@@ -3592,9 +3582,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         onChange={(e) => {
           const files = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          const anchor = pendingMediaAnchorRef.current ?? savedAnchorRef.current;
           setShowMediaPicker(false);
           if (files.length > 0) {
-            void processAndInsertFiles(files);
+            void processAndInsertFiles(files, { insertionAnchor: anchor });
+          } else {
+            pendingMediaAnchorRef.current = null;
           }
         }}
       />
@@ -4205,9 +4198,18 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         <div className="relative" data-media-picker="true">
           <button
             type="button"
+            onPointerDown={() => {
+              saveSelectionRange();
+              pendingMediaAnchorRef.current =
+                captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+                savedAnchorRef.current;
+            }}
             onMouseDown={(e) => {
               e.preventDefault();
               saveSelectionRange();
+              pendingMediaAnchorRef.current =
+                captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+                savedAnchorRef.current;
             }}
             onClick={() => {
               setShowImagePicker(false);
@@ -4247,7 +4249,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
+                    pendingMediaAnchorRef.current =
+                      pendingMediaAnchorRef.current ??
+                      captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+                      savedAnchorRef.current;
                     setShowMediaPicker(false);
                     setRecorderModalMode('audio');
                   }}
@@ -4258,7 +4265,12 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 </button>
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
+                    pendingMediaAnchorRef.current =
+                      pendingMediaAnchorRef.current ??
+                      captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+                      savedAnchorRef.current;
                     setShowMediaPicker(false);
                     setRecorderModalMode('video');
                   }}
@@ -4271,7 +4283,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
               <button
                 type="button"
-                onClick={() => mediaFileInputRef.current?.click()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  pendingMediaAnchorRef.current =
+                    pendingMediaAnchorRef.current ??
+                    captureCaretAnchor(editorRef.current, doc.id, savedRangeRef.current) ??
+                    savedAnchorRef.current;
+                  mediaFileInputRef.current?.click();
+                }}
                 className="w-full py-2 px-3 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)] font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -4740,12 +4759,19 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               setFloatingHighlightPos(null);
               setShowFloatingPalette(false);
             }}
+            onPointerUp={() => {
+              saveSelectionRange();
+            }}
+            onTouchEnd={() => {
+              window.requestAnimationFrame(() => saveSelectionRange());
+            }}
             onMouseUp={() => {
               isPointerSelectingRef.current = false;
               saveSelectionRange();
               window.requestAnimationFrame(() => refreshHighlightContext());
             }}
             onFocus={saveSelectionRange}
+            onBlur={saveSelectionRange}
             onPaste={handleEditorPaste}
             onClick={(e) => {
               handleEditorClick(e);
@@ -5960,10 +5986,14 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         initialMode={recorderModalMode || 'audio'}
         noteId={doc.id}
         isDriveConnected={isDriveConnected}
-        onClose={() => setRecorderModalMode(null)}
+        onClose={() => {
+          pendingMediaAnchorRef.current = null;
+          setRecorderModalMode(null);
+        }}
         onRecorded={async (att) => {
+          const anchor = pendingMediaAnchorRef.current ?? savedAnchorRef.current;
           await onAddAttachments([att]);
-          insertMediaBlocksAtRange([att]);
+          insertMediaBlocksAtRange([att], null, anchor);
           setRecorderModalMode(null);
         }}
       />

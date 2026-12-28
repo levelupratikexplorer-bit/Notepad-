@@ -293,6 +293,43 @@ export default function App() {
   );
   const [syncError, setSyncError] = useState<string | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
+  const [noticeAction, setNoticeAction] = useState<{
+    label: string;
+    onClick: () => void;
+  } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const clearNotice = useCallback(() => {
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNoticeBanner(null);
+    setNoticeAction(null);
+  }, []);
+  const showNotice = useCallback(
+    (
+      message: string,
+      options?: {
+        action?: { label: string; onClick: () => void } | null;
+        autoDismissMs?: number;
+      }
+    ) => {
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      setNoticeBanner(message);
+      setNoticeAction(options?.action ?? null);
+      if (options?.autoDismissMs && options.autoDismissMs > 0) {
+        noticeTimerRef.current = window.setTimeout(() => {
+          noticeTimerRef.current = null;
+          setNoticeBanner(null);
+          setNoticeAction(null);
+        }, options.autoDismissMs);
+      }
+    },
+    []
+  );
   const [migrationVault, setMigrationVault] = useState<VaultData | null>(null);
   const [isMigrationOpen, setIsMigrationOpen] = useState(false);
 
@@ -1162,6 +1199,8 @@ export default function App() {
     }
   }, [refreshDriveQuota]);
 
+  const retryUploadFnRef = useRef<((attId: string) => Promise<void>) | null>(null);
+
   const uploadAttachmentBlobToDrive = useCallback(
     async (
       att: VaultAttachment,
@@ -1209,6 +1248,7 @@ export default function App() {
         }, 300);
         setDriveError(null);
         void refreshDriveQuota();
+        clearNotice();
         return 'synced';
       } catch (err) {
         const nowIso = new Date().toISOString();
@@ -1235,8 +1275,14 @@ export default function App() {
             ).catch(console.error);
           }
           setDriveError(err.message);
-          setNoticeBanner(
-            `"${att.name}" saved safely on this device only — Google Drive storage is full. Free space in Drive and tap Upload to Drive later.`
+          showNotice(
+            `"${att.name}" could not sync — Google Drive storage is full. It stays safe on this device.`,
+            {
+              action: {
+                label: 'Manage Storage',
+                onClick: () => setWorkspace('security'),
+              },
+            }
           );
           void refreshDriveQuota();
           return 'quota_full';
@@ -1251,6 +1297,15 @@ export default function App() {
           );
           setIsDriveConnected(false);
           setDriveError(err.message);
+          showNotice(
+            `"${att.name}" stays safe on this device. Reconnect Google Drive to finish syncing.`,
+            {
+              action: {
+                label: 'Reconnect & Retry',
+                onClick: () => void retryUploadFnRef.current?.(att.id),
+              },
+            }
+          );
           return 'auth_needed';
         }
         const msg = err instanceof Error ? err.message : 'Unable to upload recording to Google Drive.';
@@ -1260,6 +1315,12 @@ export default function App() {
           )
         );
         setDriveError(msg);
+        showNotice(`"${att.name}" could not sync to Google Drive: ${msg}`, {
+          action: {
+            label: 'Retry Upload',
+            onClick: () => void retryUploadFnRef.current?.(att.id),
+          },
+        });
         return 'error';
       } finally {
         setDriveUploadProgress((prev) => {
@@ -1269,7 +1330,7 @@ export default function App() {
         });
       }
     },
-    [commitAttachments, enqueueQueueUpdate, refreshDriveQuota]
+    [clearNotice, commitAttachments, enqueueQueueUpdate, refreshDriveQuota, showNotice]
   );
 
   const handleUploadAttachmentToDrive = useCallback(
@@ -1280,8 +1341,14 @@ export default function App() {
         try {
           await handleConnectDrive();
         } catch (err) {
-          setNoticeBanner(
-            err instanceof Error ? err.message : 'Connect Google Drive to upload this recording.'
+          showNotice(
+            err instanceof Error ? err.message : 'Connect Google Drive to upload this recording.',
+            {
+              action: {
+                label: 'Connect Drive',
+                onClick: () => void handleUploadAttachmentToDrive(attId),
+              },
+            }
           );
           return;
         }
@@ -1290,14 +1357,15 @@ export default function App() {
       try {
         const outcome = await uploadAttachmentBlobToDrive(target);
         if (outcome === 'synced') {
-          setNoticeBanner(`"${target.name}" is now backed up safely in Google Drive.`);
+          showNotice(`"${target.name}" is synced to Google Drive.`, { autoDismissMs: 4500 });
         }
       } finally {
         setDriveBusy(false);
       }
     },
-    [handleConnectDrive, uploadAttachmentBlobToDrive]
+    [handleConnectDrive, showNotice, uploadAttachmentBlobToDrive]
   );
+  retryUploadFnRef.current = handleUploadAttachmentToDrive;
 
   const handleUploadPendingMediaToDrive = useCallback(async () => {
     const pending = attachmentsRef.current.filter(
@@ -1381,25 +1449,67 @@ export default function App() {
       if (largeMedia.length > 0) {
         if (hasDriveAccessToken()) {
           void (async () => {
+            let syncedCount = 0;
             for (const att of largeMedia) {
               const res = await uploadAttachmentBlobToDrive(att, blobById.get(att.id));
-              if (res === 'quota_full') {
+              if (res === 'synced') {
+                syncedCount += 1;
+              } else if (res === 'quota_full' || res === 'auth_needed') {
                 break;
               }
+            }
+            if (syncedCount > 0 && syncedCount === largeMedia.length) {
+              showNotice(
+                syncedCount === 1
+                  ? `"${largeMedia[0].name}" is synced to Google Drive.`
+                  : `${syncedCount} recordings are synced to Google Drive.`,
+                { autoDismissMs: 4500 }
+              );
             }
           })();
         } else {
           const label =
             largeMedia.length === 1
               ? `"${largeMedia[0].name}"`
-              : `${largeMedia.length} large recordings`;
-          setNoticeBanner(
-            `${label} saved safely on this device only. Tap "Upload to Drive" on the recording or connect Google Drive in Account & Security to back it up.`
+              : `${largeMedia.length} recordings`;
+          showNotice(
+            `${label} saved on this device. Connect Google Drive to sync across your devices.`,
+            {
+              action: {
+                label: 'Connect Drive & Sync',
+                onClick: () => {
+                  void handleUploadPendingMediaToDrive().then(
+                    () => {
+                      showNotice('Recordings synced to Google Drive.', { autoDismissMs: 4500 });
+                    },
+                    (err) => {
+                      showNotice(
+                        err instanceof Error
+                          ? err.message
+                          : 'Unable to sync recordings to Google Drive.',
+                        {
+                          action: {
+                            label: 'Retry',
+                            onClick: () => void handleUploadPendingMediaToDrive().catch(() => {}),
+                          },
+                        }
+                      );
+                    }
+                  );
+                },
+              },
+            }
           );
         }
       }
     },
-    [commitAttachments, enqueueQueueUpdate, uploadAttachmentBlobToDrive]
+    [
+      commitAttachments,
+      enqueueQueueUpdate,
+      handleUploadPendingMediaToDrive,
+      showNotice,
+      uploadAttachmentBlobToDrive,
+    ]
   );
 
   const handleUpdateAttachment = useCallback(
@@ -2068,18 +2178,29 @@ export default function App() {
 
           {noticeBanner && (
             <div className="px-5 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
-                <span>{noticeBanner}</span>
+                <span className="truncate sm:whitespace-normal">{noticeBanner}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setNoticeBanner(null)}
-                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                aria-label="Dismiss notification"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {noticeAction && (
+                  <button
+                    type="button"
+                    onClick={noticeAction.onClick}
+                    className="px-2.5 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    {noticeAction.label}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearNotice}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 

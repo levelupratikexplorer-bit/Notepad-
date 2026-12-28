@@ -411,8 +411,9 @@ export async function buildStandaloneDocumentHtml(
     box-shadow: 0 8px 22px -14px rgba(17, 29, 23, 0.16);
     overflow: hidden;
     margin: 1.5rem auto;
-    width: 100%;
+    width: auto;
     max-width: 100%;
+    min-width: min(260px, 100%);
     background: #ffffff;
   }
   figure.ink-media-block[data-align='left'] { margin-left: 0; margin-right: auto; }
