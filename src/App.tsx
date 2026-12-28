@@ -31,7 +31,10 @@ import { VaultLockScreen } from './components/VaultLockScreen';
 import { DEFAULT_SEED_FOLDER_IDS, INITIAL_VAULT_DATA } from './data/seedVault';
 import {
   auth,
+  connectGoogleDrive,
+  hasDriveAccessToken,
   onAuthStateChanged,
+  onDriveTokenChange,
   signInWithGoogle,
   signOutFromGoogle,
   type User,
@@ -56,6 +59,7 @@ import type {
 import {
   deleteAttachmentFromStore,
   extractAttachmentIdsFromHtml,
+  getAttachmentBlobAsync,
   loadAttachmentsFromStore,
   revokeAllCachedAttachmentUrls,
   saveAllAttachmentsToStore,
@@ -95,7 +99,19 @@ import {
   unlockVaultWithCredential,
   updatePinWithDek,
 } from './utils/storageManager';
-import { isCloudSyncableAttachment } from './utils/mediaProcessor';
+import {
+  deleteMediaFromDrive,
+  DriveAuthError,
+  DriveQuotaExceededError,
+  getDriveStorageQuota,
+  uploadMediaToDrive,
+  type DriveQuotaInfo,
+} from './utils/googleDriveMedia';
+import {
+  isCloudSyncableAttachment,
+  isDriveBackedAttachment,
+  isFirestorePointerSyncable,
+} from './utils/mediaProcessor';
 import { getTodayKey } from './utils/textMetrics';
 
 function hasUserLocalContent(data: VaultData | null): boolean {
@@ -196,6 +212,19 @@ function mergeCloudWithLocalUnsynced(
       .map((ca) => {
         const la = localAttById.get(ca.id);
         if (la?.hasLocalMediaChunks && !ca.hasLocalMediaChunks) {
+          if (ca.driveFileId && !la.driveFileId) {
+            return {
+              ...la,
+              driveFileId: ca.driveFileId,
+              driveFolderId: ca.driveFolderId,
+              driveSizeBytes: ca.driveSizeBytes,
+              driveUploadedAt: ca.driveUploadedAt,
+              driveStatus: 'synced' as const,
+            };
+          }
+          return la;
+        }
+        if (la?.driveFileId && !ca.driveFileId) {
           return la;
         }
         if (dirtyAttSet.has(ca.id)) {
@@ -266,6 +295,18 @@ export default function App() {
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
   const [migrationVault, setMigrationVault] = useState<VaultData | null>(null);
   const [isMigrationOpen, setIsMigrationOpen] = useState(false);
+
+  // Google Drive media storage state (in-memory token only)
+  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(() => hasDriveAccessToken());
+  const [driveQuota, setDriveQuota] = useState<DriveQuotaInfo | null>(null);
+  const [driveQuotaLoading, setDriveQuotaLoading] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveUploadProgress, setDriveUploadProgress] = useState<Record<string, number>>({});
+  const [pendingDriveDeleteModal, setPendingDriveDeleteModal] = useState<{
+    attachments: VaultAttachment[];
+  } | null>(null);
+  const [isDeletingDriveFiles, setIsDeletingDriveFiles] = useState(false);
 
   const [workspace, setWorkspace] = useState<WorkspaceMode>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -670,7 +711,7 @@ export default function App() {
         }
 
         // If local device had unsynced items not yet in cloud, push them immediately
-        const syncableExtraAttachments = extraAttachments.filter(isCloudSyncableAttachment);
+        const syncableExtraAttachments = extraAttachments.filter(isFirestorePointerSyncable);
         if (
           extraFolders.length ||
           extraStories.length ||
@@ -938,7 +979,7 @@ export default function App() {
         restoredData.documents.forEach((d) => {
           if (!q.dirtyDocBaseTimes[d.id]) q.dirtyDocBaseTimes[d.id] = d.updatedAt;
         });
-        nextAttachments.filter(isCloudSyncableAttachment).forEach((a) => {
+        nextAttachments.filter(isFirestorePointerSyncable).forEach((a) => {
           if (!q.dirtyAttachmentIds.includes(a.id)) q.dirtyAttachmentIds.push(a.id);
         });
         q.settingsDirty = true;
@@ -1065,14 +1106,250 @@ export default function App() {
     setWorkspace('editor');
   };
 
+  const refreshDriveQuota = useCallback(async () => {
+    if (!hasDriveAccessToken()) {
+      setDriveQuota(null);
+      return;
+    }
+    setDriveQuotaLoading(true);
+    try {
+      const info = await getDriveStorageQuota();
+      setDriveQuota(info);
+      setDriveError(
+        info.isFull
+          ? 'Your Google Drive storage is full. New recordings will remain safely on this device only.'
+          : null
+      );
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setIsDriveConnected(false);
+        setDriveQuota(null);
+        setDriveError(err.message);
+      } else {
+        setDriveError(err instanceof Error ? err.message : 'Unable to check Google Drive space.');
+      }
+    } finally {
+      setDriveQuotaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onDriveTokenChange((connected) => {
+      setIsDriveConnected(connected);
+      if (connected) {
+        setDriveError(null);
+        void refreshDriveQuota();
+      } else {
+        setDriveQuota(null);
+      }
+    });
+    return unsub;
+  }, [refreshDriveQuota]);
+
+  const handleConnectDrive = useCallback(async () => {
+    setDriveError(null);
+    setDriveBusy(true);
+    try {
+      await connectGoogleDrive();
+      setIsDriveConnected(true);
+      await refreshDriveQuota();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect Google Drive.';
+      setDriveError(msg);
+      throw new Error(msg);
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [refreshDriveQuota]);
+
+  const uploadAttachmentBlobToDrive = useCallback(
+    async (
+      att: VaultAttachment,
+      blobOverride?: Blob
+    ): Promise<'synced' | 'quota_full' | 'auth_needed' | 'error'> => {
+      const blob = blobOverride || (await getAttachmentBlobAsync(att, dekRef.current));
+      if (!blob) {
+        setDriveError(`Local file for "${att.name}" is unavailable to upload.`);
+        return 'error';
+      }
+
+      setDriveUploadProgress((prev) => ({ ...prev, [att.id]: 1 }));
+      try {
+        const result = await uploadMediaToDrive(
+          blob,
+          { attId: att.id, name: att.name, mimeType: att.mimeType },
+          {
+            onProgress: (pct) => {
+              setDriveUploadProgress((prev) => ({ ...prev, [att.id]: pct }));
+            },
+          }
+        );
+
+        const nowIso = new Date().toISOString();
+        const latest = attachmentsRef.current.find((a) => a.id === att.id) || att;
+        const { mediaBlob: _b, ...latestNoBlob } = latest;
+        const updatedAtt: VaultAttachment = {
+          ...latestNoBlob,
+          dataUrl: '',
+          driveFileId: result.driveFileId,
+          driveFolderId: result.driveFolderId,
+          driveSizeBytes: result.driveSizeBytes,
+          driveUploadedAt: result.driveUploadedAt,
+          driveStatus: 'synced',
+          driveError: undefined,
+          updatedAt: nowIso,
+        };
+
+        commitAttachments((prev) => prev.map((a) => (a.id === att.id ? updatedAtt : a)));
+        const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+        await saveAttachmentToStore(updatedAtt, dekRef.current, encEnabled).catch(console.error);
+        enqueueQueueUpdate((q) => {
+          if (!q.dirtyAttachmentIds.includes(att.id)) q.dirtyAttachmentIds.push(att.id);
+          q.deletedAttachmentIds = q.deletedAttachmentIds.filter((id) => id !== att.id);
+        }, 300);
+        setDriveError(null);
+        void refreshDriveQuota();
+        return 'synced';
+      } catch (err) {
+        const nowIso = new Date().toISOString();
+        if (err instanceof DriveQuotaExceededError) {
+          commitAttachments((prev) =>
+            prev.map((a) =>
+              a.id === att.id
+                ? {
+                    ...a,
+                    driveStatus: 'quota_full',
+                    driveError: err.message,
+                    updatedAt: nowIso,
+                  }
+                : a
+            )
+          );
+          const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
+          const latest = attachmentsRef.current.find((a) => a.id === att.id);
+          if (latest) {
+            void saveAttachmentToStore(
+              { ...latest, driveStatus: 'quota_full', driveError: err.message, updatedAt: nowIso },
+              dekRef.current,
+              encEnabled
+            ).catch(console.error);
+          }
+          setDriveError(err.message);
+          setNoticeBanner(
+            `"${att.name}" saved safely on this device only — Google Drive storage is full. Free space in Drive and tap Upload to Drive later.`
+          );
+          void refreshDriveQuota();
+          return 'quota_full';
+        }
+        if (err instanceof DriveAuthError) {
+          commitAttachments((prev) =>
+            prev.map((a) =>
+              a.id === att.id
+                ? { ...a, driveStatus: 'auth_needed', driveError: err.message, updatedAt: nowIso }
+                : a
+            )
+          );
+          setIsDriveConnected(false);
+          setDriveError(err.message);
+          return 'auth_needed';
+        }
+        const msg = err instanceof Error ? err.message : 'Unable to upload recording to Google Drive.';
+        commitAttachments((prev) =>
+          prev.map((a) =>
+            a.id === att.id ? { ...a, driveStatus: 'error', driveError: msg, updatedAt: nowIso } : a
+          )
+        );
+        setDriveError(msg);
+        return 'error';
+      } finally {
+        setDriveUploadProgress((prev) => {
+          const next = { ...prev };
+          delete next[att.id];
+          return next;
+        });
+      }
+    },
+    [commitAttachments, enqueueQueueUpdate, refreshDriveQuota]
+  );
+
+  const handleUploadAttachmentToDrive = useCallback(
+    async (attId: string) => {
+      const target = attachmentsRef.current.find((a) => a.id === attId);
+      if (!target) return;
+      if (!hasDriveAccessToken()) {
+        try {
+          await handleConnectDrive();
+        } catch (err) {
+          setNoticeBanner(
+            err instanceof Error ? err.message : 'Connect Google Drive to upload this recording.'
+          );
+          return;
+        }
+      }
+      setDriveBusy(true);
+      try {
+        const outcome = await uploadAttachmentBlobToDrive(target);
+        if (outcome === 'synced') {
+          setNoticeBanner(`"${target.name}" is now backed up safely in Google Drive.`);
+        }
+      } finally {
+        setDriveBusy(false);
+      }
+    },
+    [handleConnectDrive, uploadAttachmentBlobToDrive]
+  );
+
+  const handleUploadPendingMediaToDrive = useCallback(async () => {
+    const pending = attachmentsRef.current.filter(
+      (a) =>
+        !isDriveBackedAttachment(a) &&
+        !isCloudSyncableAttachment(a) &&
+        (a.mimeType.startsWith('audio/') || a.mimeType.startsWith('video/'))
+    );
+    if (pending.length === 0) return;
+    if (!hasDriveAccessToken()) {
+      await handleConnectDrive();
+    }
+    setDriveBusy(true);
+    let uploadedCount = 0;
+    let failedCount = 0;
+    try {
+      for (const att of pending) {
+        const res = await uploadAttachmentBlobToDrive(att);
+        if (res === 'synced') {
+          uploadedCount++;
+        } else if (res === 'quota_full') {
+          throw new Error(
+            uploadedCount > 0
+              ? `Uploaded ${uploadedCount} recording(s), then paused because Google Drive is full. Remaining files stay safe on this device.`
+              : 'Google Drive storage is full. Free space in Drive and try again.'
+          );
+        } else if (res === 'auth_needed') {
+          throw new Error('Google Drive session expired. Tap Reconnect Google Drive and retry.');
+        } else {
+          failedCount++;
+        }
+      }
+      if (failedCount > 0) {
+        throw new Error(
+          `Uploaded ${uploadedCount} recording(s). ${failedCount} could not be read locally on this device.`
+        );
+      }
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [handleConnectDrive, uploadAttachmentBlobToDrive]);
+
   const handleAddAttachments = useCallback(
     async (newAttachments: VaultAttachment[]) => {
       if (newAttachments.length === 0) return;
       const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
       const persistedCopies: VaultAttachment[] = [];
+      const blobById = new Map<string, Blob>();
       for (const att of newAttachments) {
         await saveAttachmentToStore(att, dekRef.current, encEnabled);
         if (att.mediaBlob instanceof Blob) {
+          blobById.set(att.id, att.mediaBlob);
           const { mediaBlob: _b, ...rest } = att;
           persistedCopies.push({ ...rest, dataUrl: '', hasLocalMediaChunks: true });
         } else {
@@ -1086,10 +1363,11 @@ export default function App() {
           (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
         );
       });
-      const syncable = persistedCopies.filter(isCloudSyncableAttachment);
-      const localOnlyMedia = persistedCopies.filter(
+      const syncable = persistedCopies.filter(isFirestorePointerSyncable);
+      const largeMedia = persistedCopies.filter(
         (a) =>
           !isCloudSyncableAttachment(a) &&
+          !isDriveBackedAttachment(a) &&
           (a.mimeType.startsWith('audio/') || a.mimeType.startsWith('video/'))
       );
       if (syncable.length > 0) {
@@ -1100,17 +1378,28 @@ export default function App() {
           });
         }, 450);
       }
-      if (localOnlyMedia.length > 0) {
-        const label =
-          localOnlyMedia.length === 1
-            ? `"${localOnlyMedia[0].name}"`
-            : `${localOnlyMedia.length} large recordings`;
-        setNoticeBanner(
-          `${label} saved safely on this device only (too large for cloud sync). Download an encrypted .zip backup from Account & Security to keep a permanent copy.`
-        );
+      if (largeMedia.length > 0) {
+        if (hasDriveAccessToken()) {
+          void (async () => {
+            for (const att of largeMedia) {
+              const res = await uploadAttachmentBlobToDrive(att, blobById.get(att.id));
+              if (res === 'quota_full') {
+                break;
+              }
+            }
+          })();
+        } else {
+          const label =
+            largeMedia.length === 1
+              ? `"${largeMedia[0].name}"`
+              : `${largeMedia.length} large recordings`;
+          setNoticeBanner(
+            `${label} saved safely on this device only. Tap "Upload to Drive" on the recording or connect Google Drive in Account & Security to back it up.`
+          );
+        }
       }
     },
-    [commitAttachments, enqueueQueueUpdate]
+    [commitAttachments, enqueueQueueUpdate, uploadAttachmentBlobToDrive]
   );
 
   const handleUpdateAttachment = useCallback(
@@ -1127,7 +1416,7 @@ export default function App() {
       if (updatedTarget) {
         const encEnabled = Boolean(securityMetaRef.current?.encryptionEnabled);
         await saveAttachmentToStore(updatedTarget, dekRef.current, encEnabled);
-        if (isCloudSyncableAttachment(updatedTarget)) {
+        if (isFirestorePointerSyncable(updatedTarget)) {
           enqueueQueueUpdate((q) => {
             if (!q.dirtyAttachmentIds.includes(attId)) q.dirtyAttachmentIds.push(attId);
           }, 450);
@@ -1136,6 +1425,36 @@ export default function App() {
     },
     [commitAttachments, enqueueQueueUpdate]
   );
+
+  const handleConfirmDeleteDriveFiles = useCallback(async () => {
+    const modal = pendingDriveDeleteModal;
+    if (!modal) return;
+    setIsDeletingDriveFiles(true);
+    try {
+      if (!hasDriveAccessToken()) {
+        await handleConnectDrive();
+      }
+      for (const att of modal.attachments) {
+        if (att.driveFileId) {
+          await deleteMediaFromDrive(att.driveFileId);
+        }
+      }
+      setNoticeBanner(
+        `Removed ${modal.attachments.length} recording file(s) from Google Drive.`
+      );
+      void refreshDriveQuota();
+      setPendingDriveDeleteModal(null);
+    } catch (err) {
+      setNoticeBanner(
+        err instanceof Error
+          ? `Could not delete file(s) from Google Drive: ${err.message}`
+          : 'Could not delete file(s) from Google Drive.'
+      );
+      setPendingDriveDeleteModal(null);
+    } finally {
+      setIsDeletingDriveFiles(false);
+    }
+  }, [handleConnectDrive, pendingDriveDeleteModal, refreshDriveQuota]);
 
   const handleDeleteDocument = (docId: string) => {
     let remainingDocs: VaultDocument[] = [];
@@ -1154,6 +1473,7 @@ export default function App() {
     });
 
     const toDeleteAttIds: string[] = [];
+    const driveBackedToConfirm: VaultAttachment[] = [];
     const toUpdateAtts: VaultAttachment[] = [];
     const nextAttachmentsList: VaultAttachment[] = [];
     const nowIso = new Date().toISOString();
@@ -1163,6 +1483,9 @@ export default function App() {
       const remainingNoteIds = att.noteIds.filter((nid) => nid !== docId);
       if (!hasOtherRefs && remainingNoteIds.length === 0) {
         toDeleteAttIds.push(att.id);
+        if (att.driveFileId) {
+          driveBackedToConfirm.push(att);
+        }
       } else if (remainingNoteIds.length !== att.noteIds.length) {
         const updated = { ...att, noteIds: remainingNoteIds, updatedAt: nowIso };
         toUpdateAtts.push(updated);
@@ -1179,6 +1502,10 @@ export default function App() {
       toUpdateAtts.forEach((att) => void saveAttachmentToStore(att, dekRef.current, encEnabled));
     }
 
+    if (driveBackedToConfirm.length > 0) {
+      setPendingDriveDeleteModal({ attachments: driveBackedToConfirm });
+    }
+
     enqueueQueueUpdate((q) => {
       delete q.dirtyDocBaseTimes[docId];
       if (!q.deletedDocumentIds.includes(docId)) {
@@ -1188,7 +1515,7 @@ export default function App() {
         q.dirtyAttachmentIds = q.dirtyAttachmentIds.filter((x) => x !== aid);
         if (!q.deletedAttachmentIds.includes(aid)) q.deletedAttachmentIds.push(aid);
       });
-      toUpdateAtts.filter(isCloudSyncableAttachment).forEach((att) => {
+      toUpdateAtts.filter(isFirestorePointerSyncable).forEach((att) => {
         if (!q.dirtyAttachmentIds.includes(att.id)) q.dirtyAttachmentIds.push(att.id);
       });
     }, 200);
@@ -1809,6 +2136,10 @@ export default function App() {
                 showPrivateFolders={showPrivateFolders}
                 preferences={vaultData.preferences}
                 isFocusMode={isFocusMode}
+                isDriveConnected={isDriveConnected}
+                driveUploadProgress={driveUploadProgress}
+                onConnectDrive={handleConnectDrive}
+                onUploadAttachmentToDrive={handleUploadAttachmentToDrive}
                 onUpdateDocument={handleUpdateDocument}
                 onAddAttachments={handleAddAttachments}
                 onUpdateAttachment={handleUpdateAttachment}
@@ -1852,6 +2183,10 @@ export default function App() {
                   preferences={vaultData.preferences}
                   isSplitMode
                   paneLabel="Pane A"
+                  isDriveConnected={isDriveConnected}
+                  driveUploadProgress={driveUploadProgress}
+                  onConnectDrive={handleConnectDrive}
+                  onUploadAttachmentToDrive={handleUploadAttachmentToDrive}
                   onUpdateDocument={handleUpdateDocument}
                   onAddAttachments={handleAddAttachments}
                   onUpdateAttachment={handleUpdateAttachment}
@@ -1879,6 +2214,10 @@ export default function App() {
                   preferences={vaultData.preferences}
                   isSplitMode
                   paneLabel="Pane B"
+                  isDriveConnected={isDriveConnected}
+                  driveUploadProgress={driveUploadProgress}
+                  onConnectDrive={handleConnectDrive}
+                  onUploadAttachmentToDrive={handleUploadAttachmentToDrive}
                   onUpdateDocument={handleUpdateDocument}
                   onAddAttachments={handleAddAttachments}
                   onUpdateAttachment={handleUpdateAttachment}
@@ -1998,7 +2337,7 @@ export default function App() {
                     prev ? { ...prev, lastSyncAt: latest.lastSyncAt } : prev
                   );
 
-                  const syncableExtraAtts = extraAttachments.filter(isCloudSyncableAttachment);
+                  const syncableExtraAtts = extraAttachments.filter(isFirestorePointerSyncable);
                   if (
                     extraFolders.length ||
                     extraStories.length ||
@@ -2151,6 +2490,14 @@ export default function App() {
               }}
               onToggleShowPrivateFolders={() => setShowPrivateFolders((p) => !p)}
               onRestoreVault={handleRestoreBackup}
+              isDriveConnected={isDriveConnected}
+              driveQuota={driveQuota}
+              driveQuotaLoading={driveQuotaLoading}
+              driveBusy={driveBusy}
+              driveError={driveError}
+              onConnectDrive={handleConnectDrive}
+              onRefreshDriveQuota={refreshDriveQuota}
+              onUploadPendingMediaToDrive={handleUploadPendingMediaToDrive}
             />
           )}
         </div>
@@ -2191,6 +2538,58 @@ export default function App() {
             onComplete={handleCompleteMigration}
             onSkip={handleSkipMigration}
           />
+        )}
+
+        {pendingDriveDeleteModal && (
+          <div
+            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Google Drive file deletion confirmation"
+          >
+            <div className="w-full max-w-md bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-2xl shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)]">
+                    Keep Google Drive recordings?
+                  </h3>
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    You deleted a note containing {pendingDriveDeleteModal.attachments.length}{' '}
+                    recording file(s) backed up in Google Drive. Nothing in Drive has been deleted yet.
+                  </p>
+                </div>
+              </div>
+              <div className="max-h-32 overflow-y-auto rounded-lg bg-[var(--bg-inset)] border border-[var(--border-hairline)] p-2.5 space-y-1">
+                {pendingDriveDeleteModal.attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="text-xs text-[var(--text-primary)] truncate"
+                  >
+                    {att.name}
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isDeletingDriveFiles}
+                  onClick={() => setPendingDriveDeleteModal(null)}
+                  className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  Keep in Drive
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingDriveFiles}
+                  onClick={() => void handleConfirmDeleteDriveFiles()}
+                  className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {isDeletingDriveFiles ? 'Deleting...' : 'Delete from Drive'}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {securityMeta?.encryptionEnabled && isFocusMode && (

@@ -9,6 +9,12 @@ import {
   encryptBinaryWithDek,
   encryptJsonWithDek,
 } from './cryptoVault';
+import {
+  downloadMediaFromDrive,
+  DriveAuthError,
+  DriveNetworkError,
+  DriveNotFoundError,
+} from './googleDriveMedia';
 
 const IDB_NAME = 'pratiks_pen_attachments_v1';
 const IDB_STORE = 'attachments';
@@ -22,6 +28,7 @@ export type MediaLoadStatus =
   | 'missing'
   | 'evicted'
   | 'locked'
+  | 'drive_auth_needed'
   | 'decrypt_error'
   | 'storage_error';
 
@@ -839,7 +846,13 @@ export function dataUrlToBlobSync(dataUrl: string): Blob | null {
 }
 
 function normalizeLoadedAttachment(att: VaultAttachment): VaultAttachment {
-  if (!att.mediaBlob && !att.hasLocalMediaChunks && att.dataUrl && att.dataUrl.length > 700000) {
+  if (
+    !att.mediaBlob &&
+    !att.hasLocalMediaChunks &&
+    att.dataUrl &&
+    att.dataUrl.startsWith('data:') &&
+    att.dataUrl.length > 700000
+  ) {
     const converted = dataUrlToBlobSync(att.dataUrl);
     if (converted) {
       return {
@@ -1061,7 +1074,7 @@ export function getCachedAttachmentUrls(attachment: VaultAttachment): {
   const fullUrl =
     attachment.mediaBlob instanceof Blob
       ? URL.createObjectURL(attachment.mediaBlob)
-      : attachment.dataUrl
+      : attachment.dataUrl && attachment.dataUrl.startsWith('data:')
         ? dataUrlToObjectUrl(attachment.dataUrl)
         : '';
   const thumbUrl = attachment.thumbnailDataUrl
@@ -1079,7 +1092,7 @@ async function getAttachmentBlobWithStatusAsync(
   if (attachment.mediaBlob instanceof Blob) {
     return { blob: attachment.mediaBlob, status: 'ok' };
   }
-  if (attachment.dataUrl) {
+  if (attachment.dataUrl && attachment.dataUrl.startsWith('data:')) {
     const decoded = dataUrlToBlobSync(attachment.dataUrl);
     return decoded
       ? { blob: decoded, status: 'ok' }
@@ -1090,11 +1103,96 @@ async function getAttachmentBlobWithStatusAsync(
         };
   }
 
-  const inflightKey = `${attachment.id}:${attachment.updatedAt}`;
+  const inflightKey = `${attachment.id}:${attachment.updatedAt}:${attachment.driveFileId || ''}`;
   const existingInflight = inflightMediaLoadMap.get(inflightKey);
   if (existingInflight) {
     return existingInflight;
   }
+
+  const tryFetchFromDriveAndCache = async (
+    driveFileId: string,
+    mime: AttachmentMimeType,
+    encryptionEnabledForCache: boolean,
+    dekForCache: CryptoKey | null
+  ): Promise<ChunkReadResult> => {
+    try {
+      const downloadedBlob = await downloadMediaFromDrive(driveFileId, mime);
+      // Cache locally in IndexedDB chunks so subsequent plays work instantaneously offline
+      if (!encryptionEnabledForCache || dekForCache) {
+        try {
+          const chunkCount = await writeMediaChunksFromBlob(
+            attachment.id,
+            downloadedBlob,
+            mime,
+            dekForCache,
+            encryptionEnabledForCache
+          );
+          const metaOnly: VaultAttachment = {
+            ...stripTransientBlobFields(attachment),
+            dataUrl: '',
+            hasLocalMediaChunks: true,
+            mediaChunkCount: chunkCount,
+            driveStatus: 'synced',
+          };
+          if (encryptionEnabledForCache && dekForCache) {
+            const metaBlob = await encryptJsonWithDek(dekForCache, metaOnly);
+            await putRecord({
+              id: attachment.id,
+              encrypted: true,
+              blob: metaBlob,
+              chunkCount,
+              mediaMimeType: mime,
+              updatedAt: attachment.updatedAt,
+            });
+          } else {
+            await putRecord({
+              id: attachment.id,
+              encrypted: false,
+              plain: metaOnly,
+              chunkCount,
+              mediaMimeType: mime,
+              updatedAt: attachment.updatedAt,
+            });
+          }
+          syncedRecordMeta.set(attachment.id, {
+            updatedAt: attachment.updatedAt,
+            encrypted: encryptionEnabledForCache,
+            chunkCount,
+          });
+        } catch (cacheErr) {
+          console.warn('Could not cache downloaded Drive media locally:', cacheErr);
+        }
+      }
+      return { blob: downloadedBlob, status: 'ok' };
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        return {
+          blob: null,
+          status: 'drive_auth_needed',
+          message: 'Saved safely in Google Drive. Tap Reconnect Drive to play on this device.',
+        };
+      }
+      if (err instanceof DriveNotFoundError) {
+        return {
+          blob: null,
+          status: 'missing',
+          message: 'This recording was removed from Google Drive. Tap Re-upload to restore it.',
+        };
+      }
+      if (err instanceof DriveNetworkError) {
+        return {
+          blob: null,
+          status: 'drive_auth_needed',
+          message: err.message,
+        };
+      }
+      return {
+        blob: null,
+        status: 'storage_error',
+        message: err instanceof Error ? err.message : 'Unable to download recording from Google Drive.',
+      };
+    }
+  };
 
   const loadPromise = (async (): Promise<ChunkReadResult> => {
     try {
@@ -1107,14 +1205,28 @@ async function getAttachmentBlobWithStatusAsync(
           : dekOverride !== undefined
             ? dekOverride
             : activeStoreDek;
+      const encFlag = rec ? rec.encrypted : Boolean(effectiveDek);
 
       if (attachment.hasLocalMediaChunks || (countHint && countHint > 0)) {
-        return await readMediaBlobFromChunksWithStatus(
+        const localRes = await readMediaBlobFromChunksWithStatus(
           attachment.id,
           mime,
           countHint,
           effectiveDek
         );
+        if (localRes.blob) {
+          return localRes;
+        }
+        // If local chunks were cleared/evicted on this device, automatically recover from Google Drive!
+        if (attachment.driveFileId) {
+          return await tryFetchFromDriveAndCache(
+            attachment.driveFileId,
+            mime,
+            Boolean(activeStoreDek),
+            activeStoreDek
+          );
+        }
+        return localRes;
       }
 
       // Edge-case fallback if legacy v1 record somehow exists directly
@@ -1137,6 +1249,16 @@ async function getAttachmentBlobWithStatusAsync(
           blob: new Blob([plainBuffer], { type: mime }),
           status: 'ok',
         };
+      }
+
+      // Drive-backed recording on a new device / cleared browser -> fetch directly from Google Drive!
+      if (attachment.driveFileId) {
+        return await tryFetchFromDriveAndCache(
+          attachment.driveFileId,
+          mime,
+          encFlag,
+          effectiveDek
+        );
       }
 
       return {
@@ -1213,7 +1335,7 @@ export async function resolveAttachmentMediaUrlAsync(
 export async function getAttachmentDataUrlAsync(
   attachment: VaultAttachment
 ): Promise<string> {
-  if (attachment.dataUrl) return attachment.dataUrl;
+  if (attachment.dataUrl && attachment.dataUrl.startsWith('data:')) return attachment.dataUrl;
   const blob = await getAttachmentBlobAsync(attachment);
   if (!(blob instanceof Blob)) return '';
   return new Promise((resolve, reject) => {

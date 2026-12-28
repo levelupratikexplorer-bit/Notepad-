@@ -583,7 +583,12 @@ export async function exportEncryptedZipBackup(
   for (const att of attachments) {
     if (att.mediaBlob instanceof Blob) {
       resolvedBlobMap.set(att.id, att.mediaBlob);
-    } else if (att.hasLocalMediaChunks || !att.dataUrl) {
+    } else if (
+      att.hasLocalMediaChunks ||
+      !att.dataUrl ||
+      att.dataUrl.startsWith('drive:') ||
+      Boolean(att.driveFileId)
+    ) {
       const assembled = await getAttachmentBlobAsync(att);
       if (assembled instanceof Blob) {
         resolvedBlobMap.set(att.id, assembled);
@@ -1152,7 +1157,9 @@ export async function exportReadableHtmlZipArchive(
       att.sizeBytes > ARCHIVE_INLINE_MEDIA_LIMIT_BYTES ||
       att.mediaBlob instanceof Blob ||
       att.hasLocalMediaChunks ||
-      !att.dataUrl;
+      !att.dataUrl ||
+      att.dataUrl.startsWith('drive:') ||
+      Boolean(att.driveFileId);
 
     if (!shouldExternalize) continue;
 

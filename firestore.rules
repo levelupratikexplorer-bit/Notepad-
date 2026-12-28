@@ -378,6 +378,11 @@ service cloud.firestore {
           'width',
           'height',
           'sizeBytes',
+          'durationSeconds',
+          'driveFileId',
+          'driveFolderId',
+          'driveSizeBytes',
+          'driveUploadedAt',
           'dataUrl',
           'thumbnailDataUrl',
           'noteIds',
@@ -415,7 +420,15 @@ service cloud.firestore {
         data.height <= 20000 &&
         data.sizeBytes is number &&
         data.sizeBytes >= 1 &&
-        data.sizeBytes <= 1000000 &&
+        (
+          data.sizeBytes <= 1000000 ||
+          ('driveFileId' in data && data.driveFileId is string && data.driveFileId.size() >= 1 && data.sizeBytes <= 500000000)
+        ) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400)) &&
+        (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 200)) &&
+        (!('driveFolderId' in data) || (data.driveFolderId is string && data.driveFolderId.size() >= 1 && data.driveFolderId.size() <= 200)) &&
+        (!('driveSizeBytes' in data) || (data.driveSizeBytes is number && data.driveSizeBytes >= 1 && data.driveSizeBytes <= 500000000)) &&
+        (!('driveUploadedAt' in data) || (data.driveUploadedAt is string && data.driveUploadedAt.size() <= 64)) &&
         data.dataUrl is string &&
         data.dataUrl.size() >= 1 &&
         data.dataUrl.size() <= 650000 &&
@@ -622,10 +635,25 @@ service cloud.firestore {
             'width',
             'height',
             'sizeBytes',
+            'durationSeconds',
+            'driveFileId',
+            'driveFolderId',
+            'driveSizeBytes',
+            'driveUploadedAt',
             'dataUrl',
             'thumbnailDataUrl',
             'noteIds',
             'deleted',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'driveFileId',
+            'driveFolderId',
+            'driveSizeBytes',
+            'driveUploadedAt',
+            'dataUrl',
+            'durationSeconds',
             'clientUpdatedAt',
             'updatedAt'
           ]) ||

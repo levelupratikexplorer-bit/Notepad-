@@ -592,8 +592,49 @@
   outline: none;
 }
 
+.ink-editor-content figure.ink-media-block .ink-media-header::after {
+  content: attr(data-cloud-label);
+  font-size: 0.66rem;
+  font-weight: 500;
+  line-height: 1;
+  padding: 0.2rem 0.42rem;
+  border-radius: 0.35rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
+  margin-right: 0.35rem;
+}
+
+.ink-editor-content figure.ink-media-block[data-cloud-status=''] .ink-media-header::after,
+.ink-editor-content figure.ink-media-block:not([data-cloud-status]) .ink-media-header::after {
+  display: none;
+}
+
+.ink-editor-content figure.ink-media-block[data-cloud-status='drive'] .ink-media-header::after,
+.ink-editor-content figure.ink-media-block[data-cloud-status='cloud'] .ink-media-header::after {
+  color: var(--accent-text);
+  background-color: var(--accent-soft);
+}
+
+.ink-editor-content figure.ink-media-block[data-cloud-status='uploading'] .ink-media-header::after {
+  color: var(--accent-text);
+  background-color: var(--accent-soft);
+}
+
+.ink-editor-content figure.ink-media-block[data-cloud-status='drive_full'] .ink-media-header::after,
+.ink-editor-content figure.ink-media-block[data-cloud-status='device'] .ink-media-header::after {
+  color: #b45309;
+  background-color: rgba(245, 158, 11, 0.14);
+}
+
+.dark .ink-editor-content figure.ink-media-block[data-cloud-status='drive_full'] .ink-media-header::after,
+.dark .ink-editor-content figure.ink-media-block[data-cloud-status='device'] .ink-media-header::after {
+  color: #fbbf24;
+  background-color: rgba(245, 158, 11, 0.18);
+}
+
 .ink-editor-content figure.ink-media-block[data-loading='true']::after {
-  content: 'Loading encrypted recording...';
+  content: 'Loading recording...';
   display: block;
   padding: 0.65rem 1rem;
   text-align: center;

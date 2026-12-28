@@ -11,6 +11,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
+  CloudUpload,
   Columns2,
   Columns3,
   Copy,
@@ -87,6 +89,7 @@ import {
   formatMediaDuration,
   getAttachmentMediaKind,
   isCloudSyncableAttachment,
+  isDriveBackedAttachment,
   isSupportedAudioVideoFile,
   processAudioVideoFile,
 } from '../utils/mediaProcessor';
@@ -122,6 +125,10 @@ interface RichTextEditorPaneProps {
   isFocusMode?: boolean;
   isSplitMode?: boolean;
   paneLabel?: string;
+  isDriveConnected?: boolean;
+  driveUploadProgress?: Record<string, number>;
+  onConnectDrive?: () => Promise<void> | void;
+  onUploadAttachmentToDrive?: (attId: string) => Promise<void> | void;
   onUpdateDocument: (docId: string, patch: Partial<VaultDocument>) => void;
   onAddAttachments: (newAttachments: VaultAttachment[]) => Promise<void> | void;
   onUpdateAttachment: (attId: string, patch: Partial<VaultAttachment>) => Promise<void> | void;
@@ -211,6 +218,10 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
   isFocusMode = false,
   isSplitMode = false,
   paneLabel,
+  isDriveConnected = false,
+  driveUploadProgress = {},
+  onConnectDrive,
+  onUploadAttachmentToDrive,
   onUpdateDocument,
   onAddAttachments,
   onUpdateAttachment,
@@ -709,6 +720,31 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           durEl.textContent = formatMediaDuration(att.durationSeconds);
         }
 
+        const headerEl = fig.querySelector<HTMLElement>('.ink-media-header');
+        const uploadPct = driveUploadProgress[att.id];
+        let badgeStatus = '';
+        let badgeLabel = '';
+        if (typeof uploadPct === 'number') {
+          badgeStatus = 'uploading';
+          badgeLabel = `Uploading ${uploadPct}%`;
+        } else if (isDriveBackedAttachment(att)) {
+          badgeStatus = 'drive';
+          badgeLabel = 'Cloud Safe · Drive';
+        } else if (isCloudSyncableAttachment(att)) {
+          badgeStatus = 'cloud';
+          badgeLabel = 'Cloud Safe';
+        } else if (att.driveStatus === 'quota_full') {
+          badgeStatus = 'drive_full';
+          badgeLabel = 'Device Only · Drive Full';
+        } else {
+          badgeStatus = 'device';
+          badgeLabel = 'Device Only';
+        }
+        fig.setAttribute('data-cloud-status', badgeStatus);
+        if (headerEl) {
+          headerEl.setAttribute('data-cloud-label', badgeLabel);
+        }
+
         const { fullUrl } = getCachedAttachmentUrls(att);
         if (fullUrl) {
           fig.classList.remove('is-missing');
@@ -718,7 +754,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           if (mediaEl.getAttribute('src') !== fullUrl) {
             mediaEl.src = fullUrl;
           }
-        } else if (att.hasLocalMediaChunks) {
+        } else if (att.hasLocalMediaChunks || isDriveBackedAttachment(att)) {
           fig.classList.remove('is-missing');
           fig.setAttribute('data-loading', 'true');
           fig.removeAttribute('data-media-status');
@@ -762,6 +798,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
           mediaEl.removeAttribute('src');
         }
       } else {
+        fig.setAttribute('data-cloud-status', 'device');
+        const headerEl = fig.querySelector<HTMLElement>('.ink-media-header');
+        if (headerEl) headerEl.setAttribute('data-cloud-label', 'Missing');
         fig.removeAttribute('data-loading');
         fig.classList.add('is-missing');
         fig.setAttribute('data-media-status', 'missing');
@@ -774,7 +813,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     });
 
     window.requestAnimationFrame(() => refreshOverlayMetrics());
-  }, [attachmentMap, refreshOverlayMetrics]);
+  }, [attachmentMap, driveUploadProgress, isDriveConnected, refreshOverlayMetrics]);
 
   const getEditorCaretOffset = useCallback((root: HTMLElement): number | null => {
     const sel = window.getSelection();
@@ -4338,10 +4377,45 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                                       ? ` · ${formatMediaDuration(att.durationSeconds)}`
                                       : ''}
                                     {` · ${formatFileSizeShort(att.sizeBytes)}`}
-                                    {!isCloudSyncableAttachment(att) ? ' · Local (.zip backup)' : ''}
+                                    {typeof driveUploadProgress[att.id] === 'number' ? (
+                                      <span className="text-[var(--accent-text)]">
+                                        {` · Uploading ${driveUploadProgress[att.id]}%`}
+                                      </span>
+                                    ) : isDriveBackedAttachment(att) ? (
+                                      <span className="text-[var(--accent-text)]">
+                                        {' · Cloud Safe · Drive'}
+                                      </span>
+                                    ) : isCloudSyncableAttachment(att) ? (
+                                      <span className="text-[var(--accent-text)]">
+                                        {' · Cloud Safe'}
+                                      </span>
+                                    ) : att.driveStatus === 'quota_full' ? (
+                                      <span className="text-amber-500">
+                                        {' · Device Only · Drive Full'}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-500">{' · Device Only'}</span>
+                                    )}
                                   </div>
                                 </div>
                               </button>
+                              {!isCloudSyncableAttachment(att) &&
+                                !isDriveBackedAttachment(att) &&
+                                typeof driveUploadProgress[att.id] !== 'number' &&
+                                onUploadAttachmentToDrive && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onUploadAttachmentToDrive(att.id)}
+                                    title={
+                                      att.driveStatus === 'quota_full'
+                                        ? 'Retry Google Drive upload'
+                                        : 'Upload to Google Drive'
+                                    }
+                                    className="p-1.5 rounded text-amber-500 hover:bg-[var(--bg-surface)] transition-colors cursor-pointer shrink-0"
+                                  >
+                                    <CloudUpload className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -5339,10 +5413,11 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             );
           })()}
 
-          {/* One-Tap Interactive Recovery Overlays on Missing / Unavailable Recordings */}
+          {/* One-Tap Interactive Recovery / Reconnect Drive Overlays on Recordings */}
           {missingMediaOverlays.map((item) => {
             const barHeight = 52;
             const topPos = Math.max(item.rect.top + 34, item.rect.bottom - barHeight - 2);
+            const isDriveReconnect = item.status === 'drive_auth_needed' && Boolean(onConnectDrive);
             return (
               <div
                 key={`missing-${item.attId}-${Math.round(item.rect.top)}`}
@@ -5358,23 +5433,34 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                 <span className="text-[var(--text-secondary)] leading-snug line-clamp-2 min-w-0">
                   {item.message}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fig = editorRef.current?.querySelector<HTMLElement>(
-                      `figure.ink-media-block[data-att-id="${item.attId}"]`
-                    );
-                    if (fig) {
-                      selectMediaBlock(fig);
-                      replaceTargetMediaRef.current = fig;
-                      replaceMediaInputRef.current?.click();
-                    }
-                  }}
-                  className="px-2.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-                >
-                  <Upload className="w-3 h-3" />
-                  <span>Re-upload</span>
-                </button>
+                {isDriveReconnect ? (
+                  <button
+                    type="button"
+                    onClick={() => void Promise.resolve(onConnectDrive?.()).catch(() => {})}
+                    className="px-2.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Cloud className="w-3 h-3" />
+                    <span>Reconnect Drive</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fig = editorRef.current?.querySelector<HTMLElement>(
+                        `figure.ink-media-block[data-att-id="${item.attId}"]`
+                      );
+                      if (fig) {
+                        selectMediaBlock(fig);
+                        replaceTargetMediaRef.current = fig;
+                        replaceMediaInputRef.current?.click();
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Re-upload</span>
+                  </button>
+                )}
               </div>
             );
           })}
@@ -5546,6 +5632,38 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                     <span>Re-upload</span>
                   )}
                 </button>
+
+                {(() => {
+                  const activeAtt = attachmentMap.get(selectedMediaMeta.attId);
+                  if (!activeAtt || selectedMediaMeta.isBroken) return null;
+                  const isUploading = typeof driveUploadProgress[activeAtt.id] === 'number';
+                  if (isDriveBackedAttachment(activeAtt) || isCloudSyncableAttachment(activeAtt)) {
+                    return null;
+                  }
+                  if (!onUploadAttachmentToDrive) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => void onUploadAttachmentToDrive(activeAtt.id)}
+                      title={
+                        activeAtt.driveStatus === 'quota_full'
+                          ? 'Google Drive is full — tap to retry after freeing space'
+                          : 'Upload this local recording to Google Drive'
+                      }
+                      className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      <span className="text-[10px]">
+                        {isUploading
+                          ? `${driveUploadProgress[activeAtt.id]}%`
+                          : activeAtt.driveStatus === 'quota_full'
+                          ? 'Retry Drive'
+                          : 'Upload to Drive'}
+                      </span>
+                    </button>
+                  );
+                })()}
 
                 {attachmentMap.get(selectedMediaMeta.attId) && !selectedMediaMeta.isBroken && (
                   <button
@@ -5841,6 +5959,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         isOpen={recorderModalMode !== null}
         initialMode={recorderModalMode || 'audio'}
         noteId={doc.id}
+        isDriveConnected={isDriveConnected}
         onClose={() => setRecorderModalMode(null)}
         onRecorded={async (att) => {
           await onAddAttachments([att]);

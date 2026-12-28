@@ -103,6 +103,12 @@ export interface VaultAttachment {
   mediaBlob?: Blob;
   hasLocalMediaChunks?: boolean;
   mediaChunkCount?: number;
+  driveFileId?: string;
+  driveFolderId?: string;
+  driveSizeBytes?: number;
+  driveUploadedAt?: string;
+  driveStatus?: 'synced' | 'uploading' | 'pending' | 'quota_full' | 'auth_needed' | 'error' | 'missing_remote';
+  driveError?: string;
   thumbnailDataUrl: string;
   noteIds: string[];
   createdAt: string;

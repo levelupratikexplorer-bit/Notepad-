@@ -21,6 +21,7 @@ interface MediaRecorderModalProps {
   isOpen: boolean;
   initialMode: 'audio' | 'video';
   noteId: string;
+  isDriveConnected?: boolean;
   onClose: () => void;
   onRecorded: (attachment: VaultAttachment) => Promise<void> | void;
 }
@@ -72,6 +73,7 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
   isOpen,
   initialMode,
   noteId,
+  isDriveConnected = false,
   onClose,
   onRecorded,
 }) => {
@@ -585,8 +587,10 @@ export const MediaRecorderModal: React.FC<MediaRecorderModalProps> = ({
                 <div className="text-[11px] text-[var(--text-muted)]">
                   {formatMediaDuration(elapsedSeconds)} · {formatFileSizeShort(estimatedBytes)} ·{' '}
                   {approxFitsCloud
-                    ? 'Syncs to cloud & local vault'
-                    : 'Saved locally in your encrypted browser vault & ZIP backups'}
+                    ? 'Cloud Safe (syncs across devices)'
+                    : isDriveConnected
+                    ? 'Uploads to your Google Drive & saved locally'
+                    : 'Saved on this device — connect Google Drive to back up'}
                 </div>
               )}
             </div>

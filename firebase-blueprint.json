@@ -432,6 +432,26 @@
         "sizeBytes": {
           "type": "number"
         },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "driveFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "driveFolderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "driveSizeBytes": {
+          "type": "number"
+        },
+        "driveUploadedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "dataUrl": {
           "type": "string",
           "maxLength": 650000

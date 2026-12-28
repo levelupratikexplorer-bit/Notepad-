@@ -32,7 +32,10 @@ import type {
   VaultDocument,
   WritingStats,
 } from '../types/vault';
-import { isCloudSyncableAttachment } from './mediaProcessor';
+import {
+  isDriveBackedAttachment,
+  isFirestorePointerSyncable,
+} from './mediaProcessor';
 
 const DEVICE_SESSION_KEY = 'pratiks_pen_device_session_id';
 const THEME_STORAGE_KEY = 'pratiks_pen_theme';
@@ -529,15 +532,51 @@ function mapAttachmentSnapshot(id: string, data: Record<string, unknown>): Vault
       ? data.clientUpdatedAt
       : toIso(data.updatedAt, createdAt);
 
+  const rawDriveFileId =
+    typeof data.driveFileId === 'string' && data.driveFileId.trim()
+      ? data.driveFileId.trim()
+      : undefined;
+  const rawDriveFolderId =
+    typeof data.driveFolderId === 'string' && data.driveFolderId.trim()
+      ? data.driveFolderId.trim()
+      : undefined;
+  const rawDriveSizeBytes =
+    typeof data.driveSizeBytes === 'number' && Number.isFinite(data.driveSizeBytes) && data.driveSizeBytes > 0
+      ? Math.round(data.driveSizeBytes)
+      : undefined;
+  const rawDriveUploadedAt =
+    typeof data.driveUploadedAt === 'string' && data.driveUploadedAt
+      ? data.driveUploadedAt
+      : undefined;
+  const rawDurationSeconds =
+    typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
+      ? Math.max(0, Math.round(data.durationSeconds))
+      : undefined;
+  const rawDataUrl = String(data.dataUrl || '');
+  const cleanDataUrl = rawDriveFileId && rawDataUrl.startsWith('drive:') ? '' : rawDataUrl;
+
   return {
     id: String(data.clientId || id),
     name: String(data.name || 'Reference image'),
     mimeType: sanitizeAttachmentMime(data.mimeType),
     width: Math.max(1, Math.min(20000, Number(data.width) || 1)),
     height: Math.max(1, Math.min(20000, Number(data.height) || 1)),
-    sizeBytes: Math.max(1, Math.min(1000000, Number(data.sizeBytes) || 1)),
-    dataUrl: String(data.dataUrl || ''),
-    thumbnailDataUrl: String(data.thumbnailDataUrl || data.dataUrl || ''),
+    sizeBytes: Math.max(
+      1,
+      Math.min(rawDriveFileId ? 500000000 : 1000000, Number(data.sizeBytes) || 1)
+    ),
+    ...(rawDurationSeconds !== undefined ? { durationSeconds: rawDurationSeconds } : {}),
+    ...(rawDriveFileId
+      ? {
+          driveFileId: rawDriveFileId,
+          ...(rawDriveFolderId ? { driveFolderId: rawDriveFolderId } : {}),
+          ...(rawDriveSizeBytes ? { driveSizeBytes: rawDriveSizeBytes } : {}),
+          ...(rawDriveUploadedAt ? { driveUploadedAt: rawDriveUploadedAt } : {}),
+          driveStatus: 'synced' as const,
+        }
+      : {}),
+    dataUrl: cleanDataUrl,
+    thumbnailDataUrl: String(data.thumbnailDataUrl || cleanDataUrl || ''),
     noteIds: Array.isArray(data.noteIds) ? data.noteIds.map(String) : [],
     createdAt,
     updatedAt,
@@ -1043,8 +1082,8 @@ async function upsertVaultDoc(
 }
 
 async function upsertAttachmentDoc(uid: string, att: VaultAttachment) {
-  // Large audio/video recordings exceed Firestore's 1MB document limit; keep them safely in local IndexedDB + ZIP backups
-  if (!att.dataUrl || !att.thumbnailDataUrl || !isCloudSyncableAttachment(att)) {
+  // Large audio/video recordings without a Google Drive file ID cannot fit in Firestore's 1MB limit
+  if (!att.thumbnailDataUrl || !isFirestorePointerSyncable(att)) {
     return;
   }
 
@@ -1052,15 +1091,19 @@ async function upsertAttachmentDoc(uid: string, att: VaultAttachment) {
   const attPath = `users/${uid}/attachments/${attId}`;
   const ref = doc(db, 'users', uid, 'attachments', attId);
 
-  const safeDataUrl = String(att.dataUrl);
-  const safeThumbUrl = String(att.thumbnailDataUrl || att.dataUrl);
+  const isDriveBacked = isDriveBackedAttachment(att);
+  const safeDataUrl = isDriveBacked ? `drive:${att.driveFileId}` : String(att.dataUrl);
+  const safeThumbUrl = String(att.thumbnailDataUrl || safeDataUrl);
 
-  const commonFields = {
+  const commonFields: Record<string, unknown> = {
     name: String(att.name || 'Reference image').slice(0, 260) || 'Reference image',
     mimeType: sanitizeAttachmentMime(att.mimeType),
     width: Math.max(1, Math.min(20000, Math.round(Number(att.width) || 1))),
     height: Math.max(1, Math.min(20000, Math.round(Number(att.height) || 1))),
-    sizeBytes: Math.max(1, Math.min(1000000, Math.round(Number(att.sizeBytes) || 1))),
+    sizeBytes: Math.max(
+      1,
+      Math.min(isDriveBacked ? 500000000 : 1000000, Math.round(Number(att.sizeBytes) || 1))
+    ),
     dataUrl: safeDataUrl,
     thumbnailDataUrl: safeThumbUrl,
     noteIds: Array.isArray(att.noteIds)
@@ -1069,6 +1112,22 @@ async function upsertAttachmentDoc(uid: string, att: VaultAttachment) {
     deleted: false,
     clientUpdatedAt: String(att.updatedAt || new Date().toISOString()).slice(0, 64),
   };
+
+  if (typeof att.durationSeconds === 'number' && Number.isFinite(att.durationSeconds)) {
+    commonFields.durationSeconds = Math.max(0, Math.min(86400, Math.round(att.durationSeconds)));
+  }
+  if (isDriveBacked && att.driveFileId) {
+    commonFields.driveFileId = String(att.driveFileId).slice(0, 200);
+    if (att.driveFolderId) {
+      commonFields.driveFolderId = String(att.driveFolderId).slice(0, 200);
+    }
+    if (typeof att.driveSizeBytes === 'number' && Number.isFinite(att.driveSizeBytes) && att.driveSizeBytes > 0) {
+      commonFields.driveSizeBytes = Math.max(1, Math.min(500000000, Math.round(att.driveSizeBytes)));
+    }
+    if (att.driveUploadedAt) {
+      commonFields.driveUploadedAt = String(att.driveUploadedAt).slice(0, 64);
+    }
+  }
 
   try {
     const snap = await getDocPreferServer(ref);

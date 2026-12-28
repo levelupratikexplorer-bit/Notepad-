@@ -5,6 +5,7 @@ import {
   CloudUpload,
   Download,
   FolderOpen,
+  HardDrive,
   KeyRound,
   Laptop,
   Lock,
@@ -37,6 +38,14 @@ import {
   exportReadableHtmlZipArchive,
   importEncryptedZipBackup,
 } from '../utils/exportDocuments';
+import {
+  formatDriveStorageBytes,
+  type DriveQuotaInfo,
+} from '../utils/googleDriveMedia';
+import {
+  isCloudSyncableAttachment,
+  isDriveBackedAttachment,
+} from '../utils/mediaProcessor';
 import { formatRelativeDate } from '../utils/textMetrics';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -65,6 +74,14 @@ interface SecurityBackupViewProps {
   onToggleFolderPrivacy: (folderId: string) => void;
   onToggleShowPrivateFolders: () => void;
   onRestoreVault: (data: VaultData, attachments?: VaultAttachment[]) => void;
+  isDriveConnected?: boolean;
+  driveQuota?: DriveQuotaInfo | null;
+  driveQuotaLoading?: boolean;
+  driveBusy?: boolean;
+  driveError?: string | null;
+  onConnectDrive?: () => Promise<void>;
+  onRefreshDriveQuota?: () => Promise<void>;
+  onUploadPendingMediaToDrive?: () => Promise<void>;
 }
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -113,6 +130,14 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
   onToggleFolderPrivacy,
   onToggleShowPrivateFolders,
   onRestoreVault,
+  isDriveConnected = false,
+  driveQuota = null,
+  driveQuotaLoading = false,
+  driveBusy = false,
+  driveError = null,
+  onConnectDrive,
+  onRefreshDriveQuota,
+  onUploadPendingMediaToDrive,
 }) => {
   const [masterPass, setMasterPass] = useState('');
   const [confirmMaster, setConfirmMaster] = useState('');
@@ -584,6 +609,199 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Section 0.4: Google Drive Media Storage */}
+        {(() => {
+          const driveMediaCount = attachments.filter((a) => isDriveBackedAttachment(a)).length;
+          const inlineCloudCount = attachments.filter(
+            (a) => !isDriveBackedAttachment(a) && isCloudSyncableAttachment(a)
+          ).length;
+          const pendingLocalMedia = attachments.filter(
+            (a) =>
+              !isDriveBackedAttachment(a) &&
+              !isCloudSyncableAttachment(a) &&
+              (a.mimeType.startsWith('audio/') || a.mimeType.startsWith('video/'))
+          );
+          const quotaFullCount = pendingLocalMedia.filter(
+            (a) => a.driveStatus === 'quota_full'
+          ).length;
+          const isDriveFull = Boolean(driveQuota?.isFull || quotaFullCount > 0);
+
+          return (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <HardDrive className="w-4 h-4 text-[var(--accent)]" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                      Google Drive Media Storage
+                    </h2>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Dedicated <span className="font-medium text-[var(--text-secondary)]">PRATIK&apos;S PEN Media</span> folder · only files created by this app are accessible
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-semibold ${
+                    isDriveFull
+                      ? 'text-red-500 dark:text-red-400'
+                      : isDriveConnected
+                      ? 'text-[var(--accent-text)]'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {isDriveFull
+                    ? 'Drive Full'
+                    : isDriveConnected
+                    ? 'Connected'
+                    : cloudUser
+                    ? 'Reconnect Needed'
+                    : 'Not Connected'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">Google Drive Backup</div>
+                  <div className="text-base font-semibold text-[var(--text-heading)] font-mono-tabular">
+                    {driveMediaCount}
+                  </div>
+                  <div className="text-[10px] text-[var(--accent-text)]">Cloud Safe · Drive</div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">Small Media &amp; Photos</div>
+                  <div className="text-base font-semibold text-[var(--text-heading)] font-mono-tabular">
+                    {inlineCloudCount}
+                  </div>
+                  <div className="text-[10px] text-[var(--accent-text)]">Cloud Safe</div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">Device Only</div>
+                  <div className="text-base font-semibold text-[var(--text-heading)] font-mono-tabular">
+                    {pendingLocalMedia.length}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {pendingLocalMedia.length === 0
+                      ? 'All recordings backed up'
+                      : quotaFullCount > 0
+                      ? `${quotaFullCount} paused (Drive Full)`
+                      : 'Tap upload to back up'}
+                  </div>
+                </div>
+              </div>
+
+              {driveQuota && driveQuota.limitBytes > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--text-secondary)]">
+                      Drive Space Used: {formatDriveStorageBytes(driveQuota.usageBytes)} /{' '}
+                      {formatDriveStorageBytes(driveQuota.limitBytes)}
+                    </span>
+                    <span
+                      className={`font-mono-tabular font-semibold ${
+                        driveQuota.isFull
+                          ? 'text-red-500 dark:text-red-400'
+                          : driveQuota.percentUsed >= 85
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {driveQuota.percentUsed}%
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[var(--bg-inset)] overflow-hidden border border-[var(--border-hairline)]">
+                    <div
+                      style={{ width: `${driveQuota.percentUsed}%` }}
+                      className={`h-full transition-all ${
+                        driveQuota.isFull
+                          ? 'bg-red-500'
+                          : driveQuota.percentUsed >= 85
+                          ? 'bg-amber-500'
+                          : 'bg-[var(--accent)]'
+                      }`}
+                    />
+                  </div>
+                  {driveQuota.isFull && (
+                    <p className="text-[11px] text-red-500 dark:text-red-400 leading-relaxed">
+                      Your Google Drive is full. Existing recordings and notes remain 100% safe — new recordings stay safely on this device until you free up Drive space.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {driveError && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{driveError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onConnectDrive && (
+                  <button
+                    type="button"
+                    disabled={driveBusy}
+                    onClick={() =>
+                      handleCloudAction(
+                        onConnectDrive,
+                        'Google Drive connected for media backup and playback.'
+                      )
+                    }
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
+                      isDriveConnected
+                        ? 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-[var(--text-primary)]'
+                        : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)]'
+                    }`}
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>
+                      {isDriveConnected
+                        ? 'Refresh Drive Access'
+                        : cloudUser
+                        ? 'Reconnect Google Drive'
+                        : 'Connect Google Drive'}
+                    </span>
+                  </button>
+                )}
+
+                {isDriveConnected && onRefreshDriveQuota && (
+                  <button
+                    type="button"
+                    disabled={driveQuotaLoading || driveBusy}
+                    onClick={() => void onRefreshDriveQuota()}
+                    className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${driveQuotaLoading ? 'animate-spin' : ''}`}
+                    />
+                    <span>Check Space</span>
+                  </button>
+                )}
+
+                {pendingLocalMedia.length > 0 && onUploadPendingMediaToDrive && (
+                  <button
+                    type="button"
+                    disabled={driveBusy}
+                    onClick={() =>
+                      handleCloudAction(
+                        onUploadPendingMediaToDrive,
+                        'Uploaded pending local recordings to Google Drive.'
+                      )
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    <span>
+                      {driveBusy
+                        ? 'Uploading...'
+                        : `Upload Pending (${pendingLocalMedia.length})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Section 0.5: Install App & Home Screen Icon */}
         <PWAInstallButton variant="card" />

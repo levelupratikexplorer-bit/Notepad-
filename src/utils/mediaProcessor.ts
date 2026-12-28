@@ -10,6 +10,16 @@ export function getAttachmentMediaKind(att: Pick<VaultAttachment, 'mimeType'>): 
   return 'image';
 }
 
+export function isInlineDataUrl(dataUrl?: string | null): boolean {
+  return Boolean(dataUrl && dataUrl.startsWith('data:'));
+}
+
+export function isDriveBackedAttachment(
+  att: Pick<VaultAttachment, 'driveFileId'>
+): boolean {
+  return Boolean(att.driveFileId && att.driveFileId.trim().length > 0);
+}
+
 export function isCloudSyncableAttachment(
   att: Pick<VaultAttachment, 'dataUrl' | 'thumbnailDataUrl' | 'sizeBytes'> & {
     mediaBlob?: Blob;
@@ -20,10 +30,26 @@ export function isCloudSyncableAttachment(
     !att.mediaBlob &&
     !att.hasLocalMediaChunks &&
     att.sizeBytes <= 1000000 &&
-    Boolean(att.dataUrl) &&
+    isInlineDataUrl(att.dataUrl) &&
     att.dataUrl.length <= MAX_CLOUD_SYNC_DATA_URL_CHARS &&
     att.thumbnailDataUrl.length <= 120000
   );
+}
+
+export function isFirestorePointerSyncable(
+  att: Pick<VaultAttachment, 'dataUrl' | 'thumbnailDataUrl' | 'sizeBytes' | 'driveFileId'> & {
+    mediaBlob?: Blob;
+    hasLocalMediaChunks?: boolean;
+  }
+): boolean {
+  if (isDriveBackedAttachment(att)) {
+    return (
+      Boolean(att.thumbnailDataUrl) &&
+      att.thumbnailDataUrl.length <= 120000 &&
+      att.sizeBytes <= 500000000
+    );
+  }
+  return isCloudSyncableAttachment(att);
 }
 
 export function formatMediaDuration(secondsRaw?: number): string {
