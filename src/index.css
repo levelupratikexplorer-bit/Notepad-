@@ -602,12 +602,15 @@
 }
 
 .ink-editor-content figure.ink-media-block.is-missing::after {
-  content: 'Recording unavailable on this device · Restore .zip backup or tap Re-upload';
+  content: '';
   display: block;
-  padding: 0.85rem 1rem;
-  text-align: center;
-  font-size: 0.75rem;
-  color: var(--text-muted);
+  height: 58px;
+}
+
+.ink-editor-content figure.ink-media-block.is-missing audio,
+.ink-editor-content figure.ink-media-block.is-missing video {
+  opacity: 0.4;
+  pointer-events: none;
 }
 
 /* Keep print sheet rendered off-screen so images decode eagerly before Print / Save PDF */

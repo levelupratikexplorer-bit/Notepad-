@@ -17,6 +17,27 @@ const IDB_VERSION = 2;
 
 export const LOCAL_MEDIA_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks prevent Chromium IPC & RAM crashes
 
+export type MediaLoadStatus =
+  | 'ok'
+  | 'missing'
+  | 'evicted'
+  | 'locked'
+  | 'decrypt_error'
+  | 'storage_error';
+
+export interface MediaResolveResult {
+  url: string;
+  status: MediaLoadStatus;
+  message?: string;
+}
+
+export interface LocalStorageHealth {
+  supported: boolean;
+  persisted: boolean;
+  usageBytes: number;
+  quotaBytes: number;
+}
+
 interface StoredAttachmentRecord {
   id: string;
   encrypted: boolean;
@@ -39,6 +60,12 @@ interface StoredMediaChunkRecord {
   blob?: Blob;
 }
 
+interface ChunkReadResult {
+  blob: Blob | null;
+  status: MediaLoadStatus;
+  message?: string;
+}
+
 const memoryBlobCache = new Map<
   string,
   { fullUrl: string; thumbUrl: string; updatedAt: string }
@@ -49,20 +76,44 @@ const syncedRecordMeta = new Map<
   { updatedAt: string; encrypted: boolean; chunkCount?: number }
 >();
 
-const inflightMediaLoadMap = new Map<string, Promise<Blob | null>>();
+const inflightMediaLoadMap = new Map<string, Promise<ChunkReadResult>>();
 
 let activeStoreDek: CryptoKey | null = null;
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
 
 export function setActiveStoreDek(dek: CryptoKey | null): void {
   activeStoreDek = dek;
 }
 
+function resetSharedDb(): void {
+  sharedDbPromise = null;
+}
+
 function openAttachmentDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (sharedDbPromise) {
+    return sharedDbPromise;
+  }
+
+  sharedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      resetSharedDb();
       reject(new Error('IndexedDB is unavailable in this environment.'));
       return;
     }
+
+    let settled = false;
+    const blockedTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resetSharedDb();
+        reject(
+          new Error(
+            'Browser storage is busy in another tab. Close other PRATIK\'S PEN tabs and refresh.'
+          )
+        );
+      }
+    }, 8000);
+
     const request = indexedDB.open(IDB_NAME, IDB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -80,202 +131,277 @@ function openAttachmentDb(): Promise<IDBDatabase> {
         }
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () =>
-      reject(request.error || new Error('Failed to open attachment database.'));
+    request.onblocked = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(blockedTimer);
+        resetSharedDb();
+        reject(
+          new Error(
+            'Storage upgrade is blocked by another open tab. Please close other PRATIK\'S PEN tabs and reopen.'
+          )
+        );
+      }
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+        resetSharedDb();
+      };
+      db.onclose = () => {
+        resetSharedDb();
+      };
+      if (!settled) {
+        settled = true;
+        clearTimeout(blockedTimer);
+        resolve(db);
+      } else {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    request.onerror = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(blockedTimer);
+        resetSharedDb();
+        reject(request.error || new Error('Failed to open attachment database.'));
+      }
+    };
   });
+
+  return sharedDbPromise;
 }
 
 function mapIdbWriteError(err: DOMException | null): Error {
   if (err?.name === 'QuotaExceededError') {
     return new Error(
-      'Browser storage is full. Please free up disk space or remove large unused recordings.'
+      'Device browser storage is full. Free up storage space or delete unused large recordings.'
     );
   }
-  return err || new Error('Failed to write attachment to IndexedDB.');
+  return err || new Error('Failed to write attachment to browser storage.');
+}
+
+async function withDb<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  const db = await openAttachmentDb();
+  try {
+    return await fn(db);
+  } catch (err) {
+    // Retry once if the browser silently closed the pooled connection (common after Android backgrounding)
+    if (err instanceof DOMException && err.name === 'InvalidStateError') {
+      resetSharedDb();
+      const freshDb = await openAttachmentDb();
+      return await fn(freshDb);
+    }
+    throw err;
+  }
 }
 
 async function readAllRecords(): Promise<StoredAttachmentRecord[]> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const records: StoredAttachmentRecord[] = [];
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const store = tx.objectStore(IDB_STORE);
-    // Use cursor instead of getAll() so multi-record vaults never exceed Chromium's single-IPC limit
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        records.push(cursor.value as StoredAttachmentRecord);
-        cursor.continue();
-      }
-    };
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to read attachments from IndexedDB.'));
-    tx.onerror = () =>
-      reject(tx.error || new Error('Failed to read attachments transaction from IndexedDB.'));
-    tx.oncomplete = () => {
-      db.close();
-      resolve(records);
-    };
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const records: StoredAttachmentRecord[] = [];
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        // Use cursor instead of getAll() so multi-record vaults never exceed Chromium's single-IPC limit
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            records.push(cursor.value as StoredAttachmentRecord);
+            cursor.continue();
+          }
+        };
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to read attachments from IndexedDB.'));
+        tx.onerror = () =>
+          reject(tx.error || new Error('Failed to read attachments transaction from IndexedDB.'));
+        tx.oncomplete = () => resolve(records);
+      })
+  );
 }
 
 async function readAllRecordKeys(): Promise<string[]> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.getAllKeys();
-    req.onsuccess = () => {
-      resolve(((req.result as IDBValidKey[]) || []).map(String));
-    };
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to list attachment keys in IndexedDB.'));
-    tx.oncomplete = () => db.close();
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.getAllKeys();
+        req.onsuccess = () => {
+          resolve(((req.result as IDBValidKey[]) || []).map(String));
+        };
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to list attachment keys in IndexedDB.'));
+      })
+  );
 }
 
 async function getRecordById(id: string): Promise<StoredAttachmentRecord | null> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.get(id);
-    req.onsuccess = () => resolve((req.result as StoredAttachmentRecord) || null);
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to read attachment record from IndexedDB.'));
-    tx.oncomplete = () => db.close();
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(id);
+        req.onsuccess = () => resolve((req.result as StoredAttachmentRecord) || null);
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to read attachment record from IndexedDB.'));
+      })
+  );
 }
 
 async function putRecord(record: StoredAttachmentRecord): Promise<void> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.put(record);
-    req.onerror = () => reject(mapIdbWriteError(req.error));
-    tx.onerror = () => reject(mapIdbWriteError(tx.error));
-    tx.onabort = () => reject(mapIdbWriteError(tx.error));
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.put(record);
+        req.onerror = () => reject(mapIdbWriteError(req.error));
+        tx.onerror = () => reject(mapIdbWriteError(tx.error));
+        tx.onabort = () => reject(mapIdbWriteError(tx.error));
+        tx.oncomplete = () => resolve();
+      })
+  );
 }
 
 async function putChunkRecord(chunk: StoredMediaChunkRecord): Promise<void> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_CHUNKS_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_CHUNKS_STORE);
-    const req = store.put(chunk);
-    req.onerror = () => reject(mapIdbWriteError(req.error));
-    tx.onerror = () => reject(mapIdbWriteError(tx.error));
-    tx.onabort = () => reject(mapIdbWriteError(tx.error));
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_CHUNKS_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_CHUNKS_STORE);
+        const req = store.put(chunk);
+        req.onerror = () => reject(mapIdbWriteError(req.error));
+        tx.onerror = () => reject(mapIdbWriteError(tx.error));
+        tx.onabort = () => reject(mapIdbWriteError(tx.error));
+        tx.oncomplete = () => resolve();
+      })
+  );
 }
 
 async function readChunkRecord(key: string): Promise<StoredMediaChunkRecord | null> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_CHUNKS_STORE, 'readonly');
-    const store = tx.objectStore(IDB_CHUNKS_STORE);
-    const req = store.get(key);
-    req.onsuccess = () => resolve((req.result as StoredMediaChunkRecord) || null);
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to read media chunk from IndexedDB.'));
-    tx.oncomplete = () => db.close();
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_CHUNKS_STORE, 'readonly');
+        const store = tx.objectStore(IDB_CHUNKS_STORE);
+        const req = store.get(key);
+        req.onsuccess = () => resolve((req.result as StoredMediaChunkRecord) || null);
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to read media chunk from IndexedDB.'));
+      })
+  );
 }
 
 async function readAllChunkKeysForAttachment(attId: string): Promise<string[]> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const keys: { chunkIndex: number; key: string }[] = [];
-    const tx = db.transaction(IDB_CHUNKS_STORE, 'readonly');
-    const store = tx.objectStore(IDB_CHUNKS_STORE);
-    const index = store.index('byAttId');
-    const req = index.openCursor(IDBKeyRange.only(attId));
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        const val = cursor.value as StoredMediaChunkRecord;
-        keys.push({ chunkIndex: val.chunkIndex, key: val.key });
-        cursor.continue();
-      }
-    };
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to index media chunks in IndexedDB.'));
-    tx.oncomplete = () => {
-      db.close();
-      keys.sort((a, b) => a.chunkIndex - b.chunkIndex);
-      resolve(keys.map((k) => k.key));
-    };
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const keys: { chunkIndex: number; key: string }[] = [];
+        const tx = db.transaction(IDB_CHUNKS_STORE, 'readonly');
+        const store = tx.objectStore(IDB_CHUNKS_STORE);
+        if (store.indexNames.contains('byAttId')) {
+          const index = store.index('byAttId');
+          const req = index.openCursor(IDBKeyRange.only(attId));
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              const val = cursor.value as StoredMediaChunkRecord;
+              keys.push({ chunkIndex: val.chunkIndex, key: val.key });
+              cursor.continue();
+            }
+          };
+          req.onerror = () =>
+            reject(req.error || new Error('Failed to index media chunks in IndexedDB.'));
+        } else {
+          const req = store.openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              const val = cursor.value as StoredMediaChunkRecord;
+              if (val.attId === attId) {
+                keys.push({ chunkIndex: val.chunkIndex, key: val.key });
+              }
+              cursor.continue();
+            }
+          };
+          req.onerror = () =>
+            reject(req.error || new Error('Failed to scan media chunks in IndexedDB.'));
+        }
+        tx.oncomplete = () => {
+          keys.sort((a, b) => a.chunkIndex - b.chunkIndex);
+          resolve(keys.map((k) => k.key));
+        };
+      })
+  );
 }
 
-async function deleteChunksForAttachment(attId: string): Promise<void> {
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_CHUNKS_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_CHUNKS_STORE);
-    if (store.indexNames.contains('byAttId')) {
-      const index = store.index('byAttId');
-      const req = index.openCursor(IDBKeyRange.only(attId));
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
+async function deleteChunksForAttachment(
+  attId: string,
+  onlyIndexAtOrAbove?: number
+): Promise<void> {
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_CHUNKS_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_CHUNKS_STORE);
+        const handleCursor = (req: IDBRequest<IDBCursorWithValue | null>) => {
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              const val = cursor.value as StoredMediaChunkRecord;
+              const matchAtt = val.attId === attId;
+              const matchIndex =
+                onlyIndexAtOrAbove === undefined || val.chunkIndex >= onlyIndexAtOrAbove;
+              if (matchAtt && matchIndex) {
+                cursor.delete();
+              }
+              cursor.continue();
+            }
+          };
+          req.onerror = () =>
+            reject(req.error || new Error('Failed to delete media chunks from IndexedDB.'));
+        };
+
+        if (store.indexNames.contains('byAttId')) {
+          handleCursor(store.index('byAttId').openCursor(IDBKeyRange.only(attId)));
+        } else {
+          handleCursor(store.openCursor());
         }
-      };
-      req.onerror = () =>
-        reject(req.error || new Error('Failed to delete media chunks from IndexedDB.'));
-    } else {
-      const req = store.openCursor();
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (cursor) {
-          const val = cursor.value as StoredMediaChunkRecord;
-          if (val.attId === attId) {
-            cursor.delete();
-          }
-          cursor.continue();
-        }
-      };
-    }
-    tx.onerror = () =>
-      reject(tx.error || new Error('Failed to delete media chunks transaction.'));
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-  });
+        tx.onerror = () =>
+          reject(tx.error || new Error('Failed to delete media chunks transaction.'));
+        tx.oncomplete = () => resolve();
+      })
+  );
 }
 
 async function deleteRecordById(id: string): Promise<void> {
   await deleteChunksForAttachment(id).catch(() => {});
-  const db = await openAttachmentDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.delete(id);
-    req.onerror = () =>
-      reject(req.error || new Error('Failed to delete attachment from IndexedDB.'));
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-  });
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.delete(id);
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to delete attachment from IndexedDB.'));
+        tx.oncomplete = () => resolve();
+      })
+  );
 }
 
-async function requestPersistentStorage(): Promise<void> {
+export async function requestPersistentLocalStorage(): Promise<boolean> {
   try {
     if (
       typeof navigator !== 'undefined' &&
@@ -284,12 +410,36 @@ async function requestPersistentStorage(): Promise<void> {
       typeof navigator.storage.persist === 'function'
     ) {
       const already = await navigator.storage.persisted();
-      if (!already) {
-        await navigator.storage.persist();
-      }
+      if (already) return true;
+      return await navigator.storage.persist();
     }
   } catch {
     // Ignore storage persistence errors on unsupported browsers
+  }
+  return false;
+}
+
+export async function getLocalMediaStorageHealth(): Promise<LocalStorageHealth> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage) {
+      return { supported: false, persisted: false, usageBytes: 0, quotaBytes: 0 };
+    }
+    const persisted =
+      typeof navigator.storage.persisted === 'function'
+        ? await navigator.storage.persisted()
+        : false;
+    const estimate =
+      typeof navigator.storage.estimate === 'function'
+        ? await navigator.storage.estimate()
+        : { usage: 0, quota: 0 };
+    return {
+      supported: true,
+      persisted,
+      usageBytes: Number(estimate.usage) || 0,
+      quotaBytes: Number(estimate.quota) || 0,
+    };
+  } catch {
+    return { supported: false, persisted: false, usageBytes: 0, quotaBytes: 0 };
   }
 }
 
@@ -303,11 +453,11 @@ async function writeMediaChunksFromBlob(
   if (encryptionEnabled && !dek) {
     throw new Error('Vault must be unlocked to encrypt media chunks.');
   }
-  await deleteChunksForAttachment(attId);
 
   const totalBytes = mediaBlob.size;
   const chunkCount = Math.max(1, Math.ceil(totalBytes / LOCAL_MEDIA_CHUNK_BYTES));
 
+  // Write/overwrite new chunks first so an aborted write or quota error never wipes previously working audio
   for (let idx = 0; idx < chunkCount; idx++) {
     const start = idx * LOCAL_MEDIA_CHUNK_BYTES;
     const end = Math.min(totalBytes, start + LOCAL_MEDIA_CHUNK_BYTES);
@@ -335,48 +485,111 @@ async function writeMediaChunksFromBlob(
     }
   }
 
+  // Verify final chunk landed cleanly before committing metadata
+  const lastChunk = await readChunkRecord(`${attId}:${chunkCount - 1}`);
+  if (!lastChunk) {
+    throw new Error('Browser storage did not finish saving this recording. Please try again.');
+  }
+
+  // Clean up only extra trailing chunks if the replacement file is shorter than the previous one
+  await deleteChunksForAttachment(attId, chunkCount).catch(() => {});
+
   return chunkCount;
 }
 
-async function readMediaBlobFromChunks(
+async function readMediaBlobFromChunksWithStatus(
   attId: string,
   mimeType: AttachmentMimeType,
   chunkCountHint?: number,
   dekOverride?: CryptoKey | null
-): Promise<Blob | null> {
+): Promise<ChunkReadResult> {
   const dek = dekOverride !== undefined ? dekOverride : activeStoreDek;
   let keys: string[];
-  if (chunkCountHint && chunkCountHint > 0) {
-    keys = Array.from({ length: chunkCountHint }, (_, idx) => `${attId}:${idx}`);
-  } else {
-    keys = await readAllChunkKeysForAttachment(attId);
+  try {
+    if (chunkCountHint && chunkCountHint > 0) {
+      keys = Array.from({ length: chunkCountHint }, (_, idx) => `${attId}:${idx}`);
+    } else {
+      keys = await readAllChunkKeysForAttachment(attId);
+    }
+  } catch (err) {
+    return {
+      blob: null,
+      status: 'storage_error',
+      message: err instanceof Error ? err.message : 'Unable to read local browser storage.',
+    };
   }
-  if (keys.length === 0) return null;
+
+  if (keys.length === 0) {
+    return {
+      blob: null,
+      status: 'evicted',
+      message: 'Local recording data was cleared on this device. Restore .zip backup or tap Re-upload.',
+    };
+  }
 
   const parts: BlobPart[] = [];
   for (const key of keys) {
-    const chunk = await readChunkRecord(key);
+    let chunk: StoredMediaChunkRecord | null;
+    try {
+      chunk = await readChunkRecord(key);
+    } catch (err) {
+      return {
+        blob: null,
+        status: 'storage_error',
+        message: err instanceof Error ? err.message : 'Error reading recording chunk from storage.',
+      };
+    }
     if (!chunk) {
-      return null;
+      return {
+        blob: null,
+        status: 'evicted',
+        message: 'Part of this recording is missing on this device. Restore .zip backup or tap Re-upload.',
+      };
     }
     if (chunk.encrypted) {
-      if (!dek || !chunk.iv || !chunk.cipher) {
-        return null;
+      if (!dek) {
+        return {
+          blob: null,
+          status: 'locked',
+          message: 'Vault key unavailable. Lock & unlock your vault to play this recording.',
+        };
       }
-      const ivBytes =
-        chunk.iv instanceof Uint8Array ? chunk.iv : new Uint8Array(chunk.iv);
-      const plainBuf = await decryptBinaryWithDek(dek, ivBytes, chunk.cipher);
-      parts.push(new Blob([plainBuf]));
+      if (!chunk.iv || !chunk.cipher) {
+        return {
+          blob: null,
+          status: 'decrypt_error',
+          message: 'Encrypted recording data is incomplete. Restore .zip backup or tap Re-upload.',
+        };
+      }
+      try {
+        const ivBytes =
+          chunk.iv instanceof Uint8Array ? chunk.iv : new Uint8Array(chunk.iv);
+        const plainBuf = await decryptBinaryWithDek(dek, ivBytes, chunk.cipher);
+        parts.push(new Blob([plainBuf]));
+      } catch {
+        return {
+          blob: null,
+          status: 'decrypt_error',
+          message: 'Could not decrypt this recording on this device. Restore .zip backup or tap Re-upload.',
+        };
+      }
     } else if (chunk.blob instanceof Blob) {
       parts.push(chunk.blob);
     } else if (chunk.cipher) {
       parts.push(new Blob([chunk.cipher]));
     } else {
-      return null;
+      return {
+        blob: null,
+        status: 'evicted',
+        message: 'Recording bytes are unavailable locally. Restore .zip backup or tap Re-upload.',
+      };
     }
   }
 
-  return new Blob(parts, { type: mimeType });
+  return {
+    blob: new Blob(parts, { type: mimeType }),
+    status: 'ok',
+  };
 }
 
 function stripTransientBlobFields(att: VaultAttachment): VaultAttachment {
@@ -390,7 +603,7 @@ export async function saveAttachmentToStore(
   encryptionEnabled: boolean,
   options?: { previousDek?: CryptoKey | null }
 ): Promise<void> {
-  void requestPersistentStorage();
+  void requestPersistentLocalStorage();
   if (encryptionEnabled && !dek) {
     throw new Error('Vault must be unlocked to store encrypted attachments.');
   }
@@ -474,19 +687,24 @@ export async function saveAttachmentToStore(
       const readDek = existingRec.encrypted
         ? options?.previousDek ?? activeStoreDek ?? dek
         : null;
-      const assembled = await readMediaBlobFromChunks(
+      const assembled = await readMediaBlobFromChunksWithStatus(
         attachment.id,
         attachment.mimeType,
         chunkCount,
         readDek
       );
-      if (assembled) {
+      if (assembled.blob) {
         chunkCount = await writeMediaChunksFromBlob(
           attachment.id,
-          assembled,
+          assembled.blob,
           attachment.mimeType,
           dek,
           encryptionEnabled
+        );
+      } else {
+        throw new Error(
+          assembled.message ||
+            `Could not re-key local recording "${attachment.name}" because its chunks are unavailable on this device.`
         );
       }
     }
@@ -585,9 +803,14 @@ export async function saveAllAttachmentsToStore(
     ) {
       continue;
     }
-    await saveAttachmentToStore(att, dek, encryptionEnabled, {
-      previousDek: options?.previousDek,
-    });
+    try {
+      await saveAttachmentToStore(att, dek, encryptionEnabled, {
+        previousDek: options?.previousDek,
+      });
+    } catch (err) {
+      // Never abort migrating/saving all other attachments if one missing local recording fails re-key
+      console.warn(`Skipped saving attachment "${att.id}":`, err);
+    }
   }
 }
 
@@ -805,7 +1028,11 @@ export async function deleteAttachmentFromStore(id: string): Promise<void> {
     memoryBlobCache.delete(id);
   }
   syncedRecordMeta.delete(id);
-  inflightMediaLoadMap.delete(id);
+  for (const key of inflightMediaLoadMap.keys()) {
+    if (key.startsWith(`${id}:`)) {
+      inflightMediaLoadMap.delete(key);
+    }
+  }
   try {
     await deleteRecordById(id);
   } catch (err) {
@@ -845,15 +1072,22 @@ export function getCachedAttachmentUrls(attachment: VaultAttachment): {
   return entry;
 }
 
-export async function getAttachmentBlobAsync(
+async function getAttachmentBlobWithStatusAsync(
   attachment: VaultAttachment,
   dekOverride?: CryptoKey | null
-): Promise<Blob | null> {
+): Promise<ChunkReadResult> {
   if (attachment.mediaBlob instanceof Blob) {
-    return attachment.mediaBlob;
+    return { blob: attachment.mediaBlob, status: 'ok' };
   }
   if (attachment.dataUrl) {
-    return dataUrlToBlobSync(attachment.dataUrl);
+    const decoded = dataUrlToBlobSync(attachment.dataUrl);
+    return decoded
+      ? { blob: decoded, status: 'ok' }
+      : {
+          blob: null,
+          status: 'storage_error',
+          message: 'Saved recording data appears corrupted. Tap Re-upload to replace it.',
+        };
   }
 
   const inflightKey = `${attachment.id}:${attachment.updatedAt}`;
@@ -862,7 +1096,7 @@ export async function getAttachmentBlobAsync(
     return existingInflight;
   }
 
-  const loadPromise = (async (): Promise<Blob | null> => {
+  const loadPromise = (async (): Promise<ChunkReadResult> => {
     try {
       const rec = await getRecordById(attachment.id).catch(() => null);
       const countHint = attachment.mediaChunkCount || rec?.chunkCount;
@@ -875,7 +1109,7 @@ export async function getAttachmentBlobAsync(
             : activeStoreDek;
 
       if (attachment.hasLocalMediaChunks || (countHint && countHint > 0)) {
-        return await readMediaBlobFromChunks(
+        return await readMediaBlobFromChunksWithStatus(
           attachment.id,
           mime,
           countHint,
@@ -884,7 +1118,14 @@ export async function getAttachmentBlobAsync(
       }
 
       // Edge-case fallback if legacy v1 record somehow exists directly
-      if (rec?.encrypted && rec.mediaIv && rec.mediaCipher && effectiveDek) {
+      if (rec?.encrypted && rec.mediaIv && rec.mediaCipher) {
+        if (!effectiveDek) {
+          return {
+            blob: null,
+            status: 'locked',
+            message: 'Vault key unavailable. Lock & unlock your vault to play this recording.',
+          };
+        }
         const plainBuffer = await decryptBinaryWithDek(
           effectiveDek,
           rec.mediaIv instanceof Uint8Array
@@ -892,12 +1133,24 @@ export async function getAttachmentBlobAsync(
             : new Uint8Array(rec.mediaIv),
           rec.mediaCipher
         );
-        return new Blob([plainBuffer], { type: mime });
+        return {
+          blob: new Blob([plainBuffer], { type: mime }),
+          status: 'ok',
+        };
       }
-      return null;
+
+      return {
+        blob: null,
+        status: 'missing',
+        message: 'Local-only recording not found on this device. Restore .zip backup or tap Re-upload.',
+      };
     } catch (err) {
       console.warn(`Failed to assemble media chunks for "${attachment.id}":`, err);
-      return null;
+      return {
+        blob: null,
+        status: 'storage_error',
+        message: err instanceof Error ? err.message : 'Unable to load recording from browser storage.',
+      };
     } finally {
       inflightMediaLoadMap.delete(inflightKey);
     }
@@ -907,21 +1160,37 @@ export async function getAttachmentBlobAsync(
   return loadPromise;
 }
 
-export async function resolveAttachmentMediaUrlAsync(
+export async function getAttachmentBlobAsync(
   attachment: VaultAttachment,
   dekOverride?: CryptoKey | null
-): Promise<string> {
-  const cached = getCachedAttachmentUrls(attachment);
-  if (cached.fullUrl) return cached.fullUrl;
+): Promise<Blob | null> {
+  const res = await getAttachmentBlobWithStatusAsync(attachment, dekOverride);
+  return res.blob;
+}
 
-  const blob = await getAttachmentBlobAsync(attachment, dekOverride);
-  if (!blob) return '';
+export async function resolveAttachmentMediaResultAsync(
+  attachment: VaultAttachment,
+  dekOverride?: CryptoKey | null
+): Promise<MediaResolveResult> {
+  const cached = getCachedAttachmentUrls(attachment);
+  if (cached.fullUrl) {
+    return { url: cached.fullUrl, status: 'ok' };
+  }
+
+  const res = await getAttachmentBlobWithStatusAsync(attachment, dekOverride);
+  if (!res.blob) {
+    return {
+      url: '',
+      status: res.status,
+      message: res.message,
+    };
+  }
 
   const latestCached = memoryBlobCache.get(attachment.id);
   if (latestCached && latestCached.updatedAt === attachment.updatedAt && latestCached.fullUrl) {
-    return latestCached.fullUrl;
+    return { url: latestCached.fullUrl, status: 'ok' };
   }
-  const fullUrl = URL.createObjectURL(blob);
+  const fullUrl = URL.createObjectURL(res.blob);
   const thumbUrl =
     latestCached?.thumbUrl ||
     (attachment.thumbnailDataUrl ? dataUrlToObjectUrl(attachment.thumbnailDataUrl) : fullUrl);
@@ -930,7 +1199,15 @@ export async function resolveAttachmentMediaUrlAsync(
     thumbUrl,
     updatedAt: attachment.updatedAt,
   });
-  return fullUrl;
+  return { url: fullUrl, status: 'ok' };
+}
+
+export async function resolveAttachmentMediaUrlAsync(
+  attachment: VaultAttachment,
+  dekOverride?: CryptoKey | null
+): Promise<string> {
+  const result = await resolveAttachmentMediaResultAsync(attachment, dekOverride);
+  return result.url;
 }
 
 export async function getAttachmentDataUrlAsync(

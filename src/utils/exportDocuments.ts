@@ -567,13 +567,19 @@ export async function exportDocumentAsDocx(doc: VaultDocument) {
 /**
  * Exports the entire PRATIK'S PEN vault and all image attachments as a password-encrypted .zip archive.
  */
+export interface EncryptedBackupExportResult {
+  includedMediaCount: number;
+  missingMediaNames: string[];
+}
+
 export async function exportEncryptedZipBackup(
   data: VaultData,
   backupPassphrase: string,
   attachments: VaultAttachment[] = []
-) {
+): Promise<EncryptedBackupExportResult> {
   const { salt, blob } = await encryptWithStandalonePassphrase(backupPassphrase, data);
   const resolvedBlobMap = new Map<string, Blob>();
+  const missingMediaNames: string[] = [];
   for (const att of attachments) {
     if (att.mediaBlob instanceof Blob) {
       resolvedBlobMap.set(att.id, att.mediaBlob);
@@ -581,6 +587,8 @@ export async function exportEncryptedZipBackup(
       const assembled = await getAttachmentBlobAsync(att);
       if (assembled instanceof Blob) {
         resolvedBlobMap.set(att.id, assembled);
+      } else {
+        missingMediaNames.push(att.name || att.id);
       }
     }
   }
@@ -615,6 +623,8 @@ export async function exportEncryptedZipBackup(
     documentCount: data.documents.length,
     storyCount: data.stories.length,
     attachmentCount: attachments.length,
+    includedMediaCount: blobAttachments.length,
+    missingMediaCount: missingMediaNames.length,
     ...(mediaSalt ? { mediaSalt } : {}),
   };
 
@@ -650,6 +660,10 @@ export async function exportEncryptedZipBackup(
   const archive = await zip.generateAsync({ type: 'blob' });
   const dateTag = new Date().toISOString().slice(0, 10);
   triggerDownload(archive, `pratiks-pen-backup-${dateTag}.zip`);
+  return {
+    includedMediaCount: blobAttachments.length,
+    missingMediaNames,
+  };
 }
 
 /**

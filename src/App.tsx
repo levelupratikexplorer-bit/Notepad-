@@ -194,8 +194,11 @@ function mergeCloudWithLocalUnsynced(
     ...cloudAttachments
       .filter((a) => !localDeletedAttachments.has(a.id))
       .map((ca) => {
+        const la = localAttById.get(ca.id);
+        if (la?.hasLocalMediaChunks && !ca.hasLocalMediaChunks) {
+          return la;
+        }
         if (dirtyAttSet.has(ca.id)) {
-          const la = localAttById.get(ca.id);
           if (la && new Date(la.updatedAt).getTime() >= new Date(ca.updatedAt).getTime()) {
             return la;
           }
@@ -1084,6 +1087,11 @@ export default function App() {
         );
       });
       const syncable = persistedCopies.filter(isCloudSyncableAttachment);
+      const localOnlyMedia = persistedCopies.filter(
+        (a) =>
+          !isCloudSyncableAttachment(a) &&
+          (a.mimeType.startsWith('audio/') || a.mimeType.startsWith('video/'))
+      );
       if (syncable.length > 0) {
         enqueueQueueUpdate((q) => {
           syncable.forEach((a) => {
@@ -1091,6 +1099,15 @@ export default function App() {
             q.deletedAttachmentIds = q.deletedAttachmentIds.filter((id) => id !== a.id);
           });
         }, 450);
+      }
+      if (localOnlyMedia.length > 0) {
+        const label =
+          localOnlyMedia.length === 1
+            ? `"${localOnlyMedia[0].name}"`
+            : `${localOnlyMedia.length} large recordings`;
+        setNoticeBanner(
+          `${label} saved safely on this device only (too large for cloud sync). Download an encrypted .zip backup from Account & Security to keep a permanent copy.`
+        );
       }
     },
     [commitAttachments, enqueueQueueUpdate]

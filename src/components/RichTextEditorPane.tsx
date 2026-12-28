@@ -68,7 +68,9 @@ import type {
 } from '../types/vault';
 import {
   getCachedAttachmentUrls,
+  resolveAttachmentMediaResultAsync,
   resolveAttachmentMediaUrlAsync,
+  type MediaLoadStatus,
 } from '../utils/attachmentStore';
 import {
   exportDocumentAsDocx,
@@ -172,6 +174,23 @@ interface MediaBlockMeta {
   align: 'left' | 'center' | 'right';
   pct: number;
   caption: string;
+  isBroken: boolean;
+  mediaStatus: MediaLoadStatus;
+  statusNote: string;
+  rect: {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    bottom: number;
+  };
+}
+
+interface MissingMediaOverlayItem {
+  attId: string;
+  title: string;
+  status: MediaLoadStatus;
+  message: string;
   rect: {
     top: number;
     left: number;
@@ -252,6 +271,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
 
   const [selectedMeta, setSelectedMeta] = useState<ImageBlockMeta | null>(null);
   const [selectedMediaMeta, setSelectedMediaMeta] = useState<MediaBlockMeta | null>(null);
+  const [missingMediaOverlays, setMissingMediaOverlays] = useState<MissingMediaOverlayItem[]>([]);
   const [hoveredMeta, setHoveredMeta] = useState<ImageBlockMeta | null>(null);
   const [isEditingCaption, setIsEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
@@ -478,6 +498,15 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       '0:00';
     const captionEl = mediaEl.querySelector('figcaption.ink-image-caption');
 
+    const isBroken = mediaEl.classList.contains('is-missing');
+    const mediaStatus = (mediaEl.getAttribute('data-media-status') ||
+      (isBroken ? 'missing' : 'ok')) as MediaLoadStatus;
+    const statusNote =
+      mediaEl.getAttribute('data-media-note') ||
+      (isBroken
+        ? 'Not saved in cloud (large file) or cleared on this device.'
+        : '');
+
     return {
       attId,
       mediaType,
@@ -486,6 +515,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       align,
       pct,
       caption: captionEl?.textContent || '',
+      isBroken,
+      mediaStatus,
+      statusNote,
       rect: {
         top: figRect.top - containerRect.top,
         left: figRect.left - containerRect.left,
@@ -512,6 +544,44 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
     setSelectedMeta(readFigureMeta(selectedFigureRef.current));
     setSelectedMediaMeta(readMediaMeta(selectedMediaRef.current));
     setHoveredMeta(readFigureMeta(hoveredFigureRef.current));
+
+    const root = editorRef.current;
+    const container = canvasContainerRef.current;
+    if (root && container) {
+      const containerRect = container.getBoundingClientRect();
+      const missingItems: MissingMediaOverlayItem[] = [];
+      root
+        .querySelectorAll<HTMLElement>('figure.ink-media-block.is-missing')
+        .forEach((fig) => {
+          const aid = fig.getAttribute('data-att-id') || '';
+          if (!aid) return;
+          const figRect = fig.getBoundingClientRect();
+          if (figRect.width < 40 || figRect.height < 20) return;
+          const status = (fig.getAttribute('data-media-status') || 'missing') as MediaLoadStatus;
+          const message =
+            fig.getAttribute('data-media-note') ||
+            'Local-only recording not found on this device.';
+          missingItems.push({
+            attId: aid,
+            title:
+              fig.getAttribute('data-title') ||
+              fig.querySelector('.ink-media-title')?.textContent ||
+              'Recording',
+            status,
+            message,
+            rect: {
+              top: figRect.top - containerRect.top,
+              left: figRect.left - containerRect.left,
+              width: figRect.width,
+              height: figRect.height,
+              bottom: figRect.bottom - containerRect.top,
+            },
+          });
+        });
+      setMissingMediaOverlays(missingItems);
+    } else {
+      setMissingMediaOverlays([]);
+    }
   }, [readFigureMeta, readMediaMeta]);
 
   const hydrateEditorImages = useCallback(() => {
@@ -615,6 +685,20 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       const att = attachmentMap.get(attId);
       const mediaEl = fig.querySelector<HTMLMediaElement>('audio[data-att-id], video[data-att-id]');
       if (!mediaEl) return;
+      if (!mediaEl.dataset.errBound) {
+        mediaEl.dataset.errBound = 'true';
+        mediaEl.addEventListener('error', () => {
+          if (!mediaEl.getAttribute('src')) return;
+          fig.removeAttribute('data-loading');
+          fig.classList.add('is-missing');
+          fig.setAttribute('data-media-status', 'storage_error');
+          fig.setAttribute(
+            'data-media-note',
+            'Unable to decode this audio/video format in this browser. Try Re-upload.'
+          );
+          window.requestAnimationFrame(() => refreshOverlayMetrics());
+        });
+      }
       if (att) {
         const titleEl = fig.querySelector('.ink-media-title');
         if (titleEl && !titleEl.textContent?.trim()) {
@@ -629,13 +713,17 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         if (fullUrl) {
           fig.classList.remove('is-missing');
           fig.removeAttribute('data-loading');
+          fig.removeAttribute('data-media-status');
+          fig.removeAttribute('data-media-note');
           if (mediaEl.getAttribute('src') !== fullUrl) {
             mediaEl.src = fullUrl;
           }
         } else if (att.hasLocalMediaChunks) {
           fig.classList.remove('is-missing');
           fig.setAttribute('data-loading', 'true');
-          void resolveAttachmentMediaUrlAsync(att).then((resolvedUrl) => {
+          fig.removeAttribute('data-media-status');
+          fig.removeAttribute('data-media-note');
+          void resolveAttachmentMediaResultAsync(att).then((res) => {
             if (
               !fig.isConnected ||
               !mediaEl.isConnected ||
@@ -644,25 +732,43 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
               return;
             }
             fig.removeAttribute('data-loading');
-            if (!resolvedUrl) {
+            if (!res.url) {
               fig.classList.add('is-missing');
+              fig.setAttribute('data-media-status', res.status);
+              fig.setAttribute(
+                'data-media-note',
+                res.message || 'Local recording data was not found on this device.'
+              );
               mediaEl.removeAttribute('src');
+              window.requestAnimationFrame(() => refreshOverlayMetrics());
               return;
             }
             fig.classList.remove('is-missing');
-            if (mediaEl.getAttribute('src') !== resolvedUrl) {
-              mediaEl.src = resolvedUrl;
+            fig.removeAttribute('data-media-status');
+            fig.removeAttribute('data-media-note');
+            if (mediaEl.getAttribute('src') !== res.url) {
+              mediaEl.src = res.url;
             }
             window.requestAnimationFrame(() => refreshOverlayMetrics());
           });
         } else {
           fig.removeAttribute('data-loading');
           fig.classList.add('is-missing');
+          fig.setAttribute('data-media-status', 'missing');
+          fig.setAttribute(
+            'data-media-note',
+            'Large recording is stored locally only and is not on this device/browser link.'
+          );
           mediaEl.removeAttribute('src');
         }
       } else {
         fig.removeAttribute('data-loading');
         fig.classList.add('is-missing');
+        fig.setAttribute('data-media-status', 'missing');
+        fig.setAttribute(
+          'data-media-note',
+          'Large recording is not stored in cloud sync and was not found in this browser.'
+        );
         mediaEl.removeAttribute('src');
       }
     });
@@ -1551,6 +1657,9 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
         fig.setAttribute('data-duration', durText);
         fig.setAttribute('data-title', displayTitle);
         fig.removeAttribute('data-loading');
+        fig.removeAttribute('data-media-status');
+        fig.removeAttribute('data-media-note');
+        fig.classList.remove('is-missing');
 
         const titleEl = fig.querySelector('.ink-media-title');
         if (titleEl) titleEl.textContent = displayTitle;
@@ -2210,7 +2319,7 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
       }
       if (selectedMediaRef.current === mediaFig) {
         const aid = mediaFig.getAttribute('data-att-id');
-        if (!aid || !attachmentMap.get(aid)) {
+        if (!aid || !attachmentMap.get(aid) || mediaFig.classList.contains('is-missing')) {
           e.preventDefault();
           replaceTargetMediaRef.current = mediaFig;
           replaceMediaInputRef.current?.click();
@@ -5230,6 +5339,46 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
             );
           })()}
 
+          {/* One-Tap Interactive Recovery Overlays on Missing / Unavailable Recordings */}
+          {missingMediaOverlays.map((item) => {
+            const barHeight = 52;
+            const topPos = Math.max(item.rect.top + 34, item.rect.bottom - barHeight - 2);
+            return (
+              <div
+                key={`missing-${item.attId}-${Math.round(item.rect.top)}`}
+                data-image-toolbar="true"
+                style={{
+                  top: `${topPos}px`,
+                  left: `${item.rect.left + 8}px`,
+                  width: `${Math.max(160, item.rect.width - 16)}px`,
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className="no-print absolute z-20 min-h-[46px] px-3 py-2 rounded-lg bg-[var(--bg-elevated)]/95 border border-[var(--border-subtle)] flex items-center justify-between gap-2.5 text-[11px]"
+              >
+                <span className="text-[var(--text-secondary)] leading-snug line-clamp-2 min-w-0">
+                  {item.message}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fig = editorRef.current?.querySelector<HTMLElement>(
+                      `figure.ink-media-block[data-att-id="${item.attId}"]`
+                    );
+                    if (fig) {
+                      selectMediaBlock(fig);
+                      replaceTargetMediaRef.current = fig;
+                      replaceMediaInputRef.current?.click();
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>Re-upload</span>
+                </button>
+              </div>
+            );
+          })}
+
           {/* Contextual Audio / Video Block Toolbar */}
           {selectedMediaMeta && selectedMediaRef.current?.isConnected && (() => {
             const containerWidth = canvasContainerRef.current?.clientWidth || 720;
@@ -5382,21 +5531,23 @@ export const RichTextEditorPane: React.FC<RichTextEditorPaneProps> = ({
                   type="button"
                   onClick={handleTriggerReplaceMedia}
                   title={
-                    attachmentMap.get(selectedMediaMeta.attId)
+                    attachmentMap.get(selectedMediaMeta.attId) && !selectedMediaMeta.isBroken
                       ? 'Replace Recording'
                       : 'Re-upload Missing Recording'
                   }
                   className={
-                    attachmentMap.get(selectedMediaMeta.attId)
+                    attachmentMap.get(selectedMediaMeta.attId) && !selectedMediaMeta.isBroken
                       ? 'p-1 rounded text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer'
                       : 'px-2 py-1 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer'
                   }
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  {!attachmentMap.get(selectedMediaMeta.attId) && <span>Re-upload</span>}
+                  {(!attachmentMap.get(selectedMediaMeta.attId) || selectedMediaMeta.isBroken) && (
+                    <span>Re-upload</span>
+                  )}
                 </button>
 
-                {attachmentMap.get(selectedMediaMeta.attId) && (
+                {attachmentMap.get(selectedMediaMeta.attId) && !selectedMediaMeta.isBroken && (
                   <button
                     type="button"
                     onClick={() => void handleDownloadActiveMedia()}

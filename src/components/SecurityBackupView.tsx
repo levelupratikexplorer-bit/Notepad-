@@ -25,6 +25,11 @@ import type {
   VaultData,
   VaultSecurityMeta,
 } from '../types/vault';
+import {
+  getLocalMediaStorageHealth,
+  requestPersistentLocalStorage,
+  type LocalStorageHealth,
+} from '../utils/attachmentStore';
 import { getOrCreateDeviceSessionId } from '../utils/cloudSync';
 import {
   convertEncryptedZipToReadableArchive,
@@ -128,6 +133,11 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
     text: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [storageHealth, setStorageHealth] = useState<LocalStorageHealth | null>(null);
+
+  React.useEffect(() => {
+    void getLocalMediaStorageHealth().then(setStorageHealth);
+  }, []);
 
   const isEncrypted = Boolean(securityMeta?.encryptionEnabled);
   const currentSessionId = getOrCreateDeviceSessionId();
@@ -237,12 +247,24 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
     }
     setBusy(true);
     try {
-      await exportEncryptedZipBackup(vaultData, backupPassword, attachments);
+      const result = await exportEncryptedZipBackup(vaultData, backupPassword, attachments);
       setBackupPassword('');
-      setStatusMessage({
-        type: 'success',
-        text: `Encrypted .zip backup downloaded (${vaultData.documents.length} notes, ${attachments.length} images).`,
-      });
+      if (result.missingMediaNames.length > 0) {
+        const preview = result.missingMediaNames.slice(0, 3).join(', ');
+        const extra =
+          result.missingMediaNames.length > 3
+            ? ` (+${result.missingMediaNames.length - 3} more)`
+            : '';
+        setStatusMessage({
+          type: 'error',
+          text: `Encrypted .zip downloaded (${vaultData.documents.length} notes, ${result.includedMediaCount} large media saved), but ${result.missingMediaNames.length} recording(s) were missing on this device and NOT included: ${preview}${extra}.`,
+        });
+      } else {
+        setStatusMessage({
+          type: 'success',
+          text: `Encrypted .zip backup downloaded (${vaultData.documents.length} notes, ${attachments.length} attachments including ${result.includedMediaCount} local media file(s)).`,
+        });
+      }
     } catch (err) {
       setStatusMessage({
         type: 'error',
@@ -806,8 +828,36 @@ export const SecurityBackupView: React.FC<SecurityBackupViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              Packages your entire vault (all Bengali/English manuscripts, Story Studio worlds, folders, and streak stats) into an AES-256-GCM encrypted `.zip` recovery archive.
+              Packages your entire vault (all Bengali/English manuscripts, Story Studio worlds, folders, images, and local recordings present on this device) into an AES-256-GCM encrypted `.zip` recovery archive.
             </p>
+            {storageHealth?.supported && (
+              <div className="p-2.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-[var(--text-secondary)]">
+                  {storageHealth.persisted
+                    ? 'Browser persistent storage is active for large local recordings.'
+                    : 'Large recordings are saved on this device only (not cloud-synced). Enable persistent storage to reduce browser cleanup risk.'}
+                </span>
+                {!storageHealth.persisted && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const granted = await requestPersistentLocalStorage();
+                      const updated = await getLocalMediaStorageHealth();
+                      setStorageHealth(updated);
+                      setStatusMessage({
+                        type: granted ? 'success' : 'error',
+                        text: granted
+                          ? 'Persistent local storage enabled for this browser/device.'
+                          : 'Browser declined persistent storage automatically — install the app to your home screen and keep regular .zip backups.',
+                      });
+                    }}
+                    className="px-2.5 py-1 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated-hover)] text-[var(--accent-text)] font-medium cursor-pointer shrink-0"
+                  >
+                    Protect Storage
+                  </button>
+                )}
+              </div>
+            )}
             <input
               type="password"
               value={backupPassword}
