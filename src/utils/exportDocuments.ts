@@ -155,9 +155,12 @@ export async function buildStandaloneDocumentHtml(
     for (const fig of mediaFigs) {
       fig.removeAttribute('contenteditable');
       const pct = Number(fig.getAttribute('data-pct'));
-      if (Number.isFinite(pct) && pct >= 25 && pct <= 100) {
+      if (Number.isFinite(pct) && pct >= 25 && pct < 100) {
         fig.style.width = `${Math.round(pct)}%`;
         fig.style.maxWidth = `${Math.round(pct)}%`;
+      } else {
+        fig.style.removeProperty('width');
+        fig.style.removeProperty('max-width');
       }
       const media = fig.querySelector<HTMLMediaElement>('audio[data-att-id], video[data-att-id]');
       const aid = media?.getAttribute('data-att-id') || fig.getAttribute('data-att-id');
@@ -420,8 +423,8 @@ export async function buildStandaloneDocumentHtml(
   figure.ink-media-block[data-align='right'] { margin-left: auto; margin-right: 0; }
   figure.ink-media-block[data-align='center'] { margin-left: auto; margin-right: auto; }
   figure.ink-media-block .ink-media-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0.65rem 1rem; background: #EEF4F0; border-bottom: 1px solid rgba(24,36,30,0.08); font-size: 0.84rem; }
-  figure.ink-media-block .ink-media-title { font-weight: 600; color: #111D17; }
-  figure.ink-media-block .ink-media-duration { font-size: 0.75rem; color: #235C42; background: rgba(45,106,79,0.12); padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+  figure.ink-media-block .ink-media-title { font-weight: 600; color: #111D17; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  figure.ink-media-block .ink-media-duration { font-size: 0.75rem; color: #235C42; background: rgba(45,106,79,0.12); padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
   figure.ink-media-block audio { display: block; width: 100%; padding: 10px 14px; background: #ffffff; }
   figure.ink-media-block video { display: block; width: 100%; max-height: 480px; background: #0b100e; }
   figure.ink-media-block .ink-media-file-bar {
